@@ -1,0 +1,11 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Report a security problem
+    url: https://github.com/beepyio/beepy-python/blob/main/SECURITY.md
+    about: Please report vulnerabilities privately, never in a public issue.
+  - name: Account, billing or delivery problem
+    url: https://beepy.io/support
+    about: Problems with your Beepy account, plan or the Beepy service go to Beepy support, not to this public tracker.
+  - name: API reference
+    url: https://docs.beepy.io/api
+    about: What the Beepy API does, with every field and error.

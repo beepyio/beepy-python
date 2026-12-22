@@ -1,0 +1,36 @@
+name: Bug report
+description: The Beepy SDK for Python does not work as described.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for taking the time to report this. Never paste an API key (they start with `bpy_`) or other secrets.
+        A security problem goes through the [security policy](https://github.com/beepyio/beepy-python/blob/main/SECURITY.md), not an issue.
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: The version of the Beepy SDK for Python.
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: Python version and operating system
+      placeholder: Python 3.14, macOS 27
+    validations:
+      required: true
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: The shortest code that shows it, and what you saw. Check it for keys and personal data first.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What did you expect?
+    validations:
+      required: true
