@@ -245,9 +245,10 @@ class Asks:
         return self._wait_call(ask_id, WAIT_CALL_S)
 
     def wait_for_answer(self, ask: Ask | str, timeout: float = 600.0) -> WaitResult:
-        """Waits until an ask is answered, expires or is cancelled, for `timeout` seconds at most.
+        """Waits until an ask is answered, expires or is cancelled, for about `timeout` seconds at most.
 
-        `ask` is an ask or its ID. When the time runs out first, `end` of the result is `open` and the ask goes on.
+        `ask` is an ask or its ID. When the time runs out, the ask is read once more, which takes 10 seconds at most. If
+        it is still pending, `end` of the result is `open` and the ask goes on.
         """
         limit = seconds("timeout", timeout)
         if isinstance(ask, Ask) and ask.status != "pending":
@@ -285,11 +286,12 @@ class Asks:
         idempotency_key: str | None = None,
         timeout: float = 600.0,
     ) -> WaitResult:
-        """Sends an ask and waits for its answer, for `timeout` seconds at most.
+        """Sends an ask and waits for its answer, as `create` and then `wait_for_answer`.
 
-        The other arguments are those of `create`. When the time runs out first, `end` of the result is `open` and the
-        ask goes on. An `idempotency_key` that was used before gives the earlier ask and its answer, with `replayed`
-        true: use a new one for every decision.
+        The arguments are those of the two. When the time runs out first, `end` of the result is `open` and the ask goes
+        on. An error may come after the ask was sent: then it may still be open, and people can answer it. To keep its
+        ID for that case, call `create` and then `wait_for_answer`. An `idempotency_key` that was used before gives the
+        earlier ask and its answer, with `replayed` true: use a new one for every decision.
         """
         seconds("timeout", timeout)  # before the ask is sent
         ask = self.create(
@@ -330,7 +332,11 @@ class Asks:
 
 
 class Runs:
-    """Runs: jobs that report their progress. `run` is the ID or the `run_key` of a run."""
+    """Runs: jobs that report their progress.
+
+    `run` is the ID of a run or its `run_key`. A key for several channels cannot use the `run_key`: take the ID that
+    `start` returned.
+    """
 
     def __init__(self, http: Http) -> None:
         self._http = http

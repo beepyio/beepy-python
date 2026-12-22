@@ -56,7 +56,7 @@ You need Python 3.11 or newer and the **Beepy mobile app** on your phone. Certif
 
 ## API key
 
-Make a key in the [web dashboard](https://app.beepy.io), in the channel's settings under **Credentials**. Keep it in the environment variable `BEEPY_API_KEY`, never in code.
+Make a key in the [web dashboard](https://app.beepy.io), in the channel's settings under **Credentials**. Keep it in the environment variable `BEEPY_API_KEY`, never in code. To wait for an answer, it needs the permission `own:read` besides `asks:write`.
 
 ```python
 import os
@@ -90,11 +90,13 @@ if result.approved():
     ...  # deploy
 ```
 
-`approved()` is true only for **Approve**. Deny, no answer, an expired or canceled ask: all false.
+`approved()` is true only for **Approve**. Deny, no answer, an expired or canceled ask: all false. An answer by a stand-in and the answer to a test key count too; `answered_as` and `source` in `result.ask.answer` tell them apart.
+
+The SDK is synchronous: in `async` code, call it with `asyncio.to_thread(…)`; a wait that is canceled there goes on in its thread until its own limit. Wait for an answer in a job (Celery, a script), not inside a web request.
 
 ## Report a run
 
-Report a job's progress, from start to end.
+Report a job's progress, from start to end. With a key for several channels, go on with `run.id`: the `run_key` works only with a key for one channel.
 
 ```python
 run = beepy.runs.start(run_key="backup:2026-12-22", title="Nightly backup", step_count=3)
@@ -104,7 +106,7 @@ beepy.runs.end(run.id, result="succeeded")
 
 ## Check a webhook signature
 
-Beepy signs every webhook event. Check the raw body before you parse it. An event can arrive more than once: skip a `webhook-id` you have already handled.
+Beepy signs every webhook event. Check the raw body before you parse it. An event can arrive more than once: skip a `webhook-id` you have already handled. Your web framework gives you both: `raw_body` is the body of the request in bytes, `headers` are its headers.
 
 ```python
 event = Webhook(os.environ["BEEPY_WEBHOOK_SECRET"]).verify(raw_body, headers)  # raises BeepyWebhookError
@@ -112,7 +114,7 @@ event = Webhook(os.environ["BEEPY_WEBHOOK_SECRET"]).verify(raw_body, headers)  #
 
 ## Errors and retries
 
-Calls are tried up to 3 times with the same idempotency key when another try can help. A quota and other `4xx` errors come back at once.
+Calls are tried up to 3 times with the same idempotency key when another try can help. A quota and other `4xx` errors come back at once. When no answer comes, as after a time-out, the error is a `BeepyNetworkError`.
 
 ```python
 from beepyio import BeepyApiError
@@ -129,6 +131,8 @@ except BeepyApiError as error:
 ## Versions and support
 
 Python 3.11, 3.12, 3.13, 3.14 and 3.15. An old version is dropped only in a minor release. While the version starts with 0, a minor release may also change a name; the changelog says when.
+
+On a Mac, making the client after `os.fork()` in a program with threads can crash the new process. Make it before the fork, or set the environment variable `no_proxy=*`, which also turns proxies off.
 
 - **Docs:** [Python](https://docs.beepy.io/sdks/python) · [API reference](https://docs.beepy.io/api) · [Webhooks](https://docs.beepy.io/api/webhooks)
 - **Help:** [Beepy support](https://beepy.io/support) for your account or delivery; [issues](https://github.com/beepyio/beepy-python/issues) for a bug in this SDK.
