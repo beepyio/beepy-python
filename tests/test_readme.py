@@ -119,7 +119,7 @@ def test_report_a_run(monkeypatch: pytest.MonkeyPatch) -> None:
     update = {"method": "PATCH", "path": f"/v1/runs/{run_id}", "json": {"step_index": 2, "step_label": "Upload"}}
     timeline = [
         write("/v1/runs", start, {"status": 201, "fixture": "run.running"}),
-        {"request": update, "respond": {"status": 204}},
+        {"request": update, "respond": {"status": 202}},
         write(f"/v1/runs/{run_id}/end", {"result": "succeeded"}, {"status": 200, "fixture": "run.succeeded"}),
     ]
     assert run(monkeypatch, "Report a run", timeline)["run"].id == run_id

@@ -581,6 +581,13 @@ def _plain(kind: type) -> _Reader:
     return lambda value, strict: value if type(value) is kind else _nothing(value, strict)
 
 
+def _integer(value: object, strict: bool) -> Any:
+    """A whole number. JSON has one kind of number, so 3.0 is one too."""
+    if isinstance(value, float) and value.is_integer():
+        return int(value)
+    return value if type(value) is int else _nothing(value, strict)
+
+
 def _whole(value: list[Any] | dict[str, Any], entries: list[Any], strict: bool) -> bool:
     """Whether every entry could be read. A list without its bad entry would say something the API did not."""
     if None in entries:
@@ -625,7 +632,9 @@ def _reader_of(hint: Any) -> _Reader:
         return _list_of(_reader_of(args[0]))
     if origin is dict:
         return _plain(dict) if args[1] is Any else _dict_of(_reader_of(args[1]))
-    return _plain(hint) if hint in (str, int, bool) else _object_of(hint)
+    if hint is int:
+        return _integer
+    return _plain(hint) if hint in (str, bool) else _object_of(hint)
 
 
 def _empty_of(hint: Any) -> object:

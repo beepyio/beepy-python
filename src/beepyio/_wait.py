@@ -8,6 +8,7 @@ from beepyio._errors import BeepyApiError, BeepyNetworkError
 from beepyio._models import Ask, WaitResult
 
 WAIT_CALL_S = 35.0  # the API holds a wait call for up to 20 seconds
+LAST_READ_S = 10.0
 _PAUSE_S = 1
 _BUSY_PAUSE_S = 5
 

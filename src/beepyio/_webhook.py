@@ -5,14 +5,13 @@
 import base64
 import hashlib
 import hmac
-import json
 import re
 import time
 from collections.abc import Callable, Mapping
 from typing import Any, TypeVar
 
 from beepyio._errors import BeepyConfigError, BeepyWebhookError
-from beepyio._http import seconds
+from beepyio._http import parsed, seconds
 from beepyio._models import Ask, Run, WebhookEvent, WrongTypeError, read
 
 T = TypeVar("T")
@@ -106,7 +105,7 @@ def _checked_headers(headers: object) -> dict[str, str]:
 def _event(event_id: str, body: bytes) -> WebhookEvent:
     """The event in a body whose signature is good."""
     try:
-        fields = json.loads(body)
+        fields = parsed(body)
     except (ValueError, RecursionError):
         fields = None
     if not isinstance(fields, dict) or not isinstance(fields.get("type"), str):

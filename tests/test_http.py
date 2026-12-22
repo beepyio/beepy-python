@@ -136,7 +136,9 @@ def test_the_key_is_in_no_variable_of_a_crash_report(serve: Serve, answer: bytes
     assert not [frame for frame in frames if KEY in repr(frame.f_locals)]
 
 
-@pytest.mark.parametrize(("header", "waits"), [("3", 3), ("0", 0), ("1.5", None), ("-1", None), ("9" * 5000, None)])
+@pytest.mark.parametrize(
+    ("header", "waits"), [("3", 3), ("0", 0), ("1.5", None), ("-1", None), ("9" * 5000, 2**63 - 1)]
+)
 def test_only_a_whole_number_is_a_retry_after(serve: Serve, header: str, waits: int | None) -> None:
     answer = f"HTTP/1.1 503 No\r\nRetry-After: {header}\r\nContent-Length: 0\r\n\r\n".encode()
     with pytest.raises(BeepyApiError) as caught:

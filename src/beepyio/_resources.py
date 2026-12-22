@@ -5,13 +5,15 @@
 import dataclasses
 import uuid
 from collections.abc import Mapping, Sequence
-from typing import Any
+from typing import Any, TypeVar
 from urllib.parse import quote
 
 from beepyio._errors import BeepyConfigError
-from beepyio._http import Http, header_text, is_replayed, object_of, page_of, seconds, whole_number
+from beepyio._http import Answer, Http, header_text, is_replayed, object_of, page_of, seconds, unreadable, whole_number
 from beepyio._models import Ask, Channel, KeyInfo, Page, Post, PostWriteResult, Run, WaitResult
-from beepyio._wait import WAIT_CALL_S, until_answered
+from beepyio._wait import LAST_READ_S, WAIT_CALL_S, until_answered
+
+W = TypeVar("W", bound=Ask | Post | Run)
 
 
 def _segment(name: str, value: object) -> str:
@@ -36,6 +38,22 @@ def _key_of_write(idempotency_key: str | None) -> str:
     return str(uuid.uuid4()) if idempotency_key is None else header_text("idempotency_key", idempotency_key)
 
 
+def _written(model: type[W], answer: Answer, **ours: bool) -> W:
+    """What a write made or changed. An answer without an ID is a gateway's: nothing says that the write worked."""
+    written = object_of(model, answer, **ours)
+    if not written.id:
+        raise unreadable(answer)
+    return written
+
+
+def _same_ask(ask_id: str, answer: Answer) -> Ask:
+    """The ask a call was about. An answer about another one must never pass for its approval."""
+    ask = object_of(Ask, answer)
+    if ask.id.lower() != ask_id.lower():
+        raise unreadable(answer)
+    return ask
+
+
 class Key:
     """The API key of this client."""
 
@@ -48,7 +66,7 @@ class Key:
 
     def revoke(self) -> None:
         """Revokes this key for good. Every later call with it fails."""
-        self._http.call("POST", "/v1/key/revoke", key_gone_is_done=True)
+        self._http.call("POST", "/v1/key/revoke", returns_nothing=204, key_gone_is_done=True)
 
 
 class Posts:
@@ -100,7 +118,7 @@ class Posts:
             language=language,
         )
         answer = self._http.call("POST", "/v1/posts", body=fields, idempotency_key=_key_of_write(idempotency_key))
-        return object_of(PostWriteResult, answer, replayed=is_replayed(answer))
+        return _written(PostWriteResult, answer, replayed=is_replayed(answer, idempotency_key))
 
     def get(self, post_id: str) -> Post:
         """One post."""
@@ -133,11 +151,11 @@ class Posts:
 
     def resolve(self, post_id: str) -> Post:
         """Closes a post as handled. An ask on it that is still pending is cancelled."""
-        return object_of(Post, self._http.call("POST", f"/v1/posts/{_segment('post_id', post_id)}/resolve"))
+        return _written(Post, self._http.call("POST", f"/v1/posts/{_segment('post_id', post_id)}/resolve"))
 
     def retract(self, post_id: str) -> None:
         """Takes a post back: it leaves every list. An ask on it that is still pending is cancelled."""
-        self._http.call("DELETE", f"/v1/posts/{_segment('post_id', post_id)}")
+        self._http.call("DELETE", f"/v1/posts/{_segment('post_id', post_id)}", returns_nothing=204)
 
 
 class Asks:
@@ -196,11 +214,11 @@ class Asks:
             language=language,
         )
         answer = self._http.call("POST", "/v1/asks", body=fields, idempotency_key=_key_of_write(idempotency_key))
-        return object_of(Ask, answer, replayed=is_replayed(answer))
+        return _written(Ask, answer, replayed=is_replayed(answer, idempotency_key))
 
     def get(self, ask_id: str) -> Ask:
         """One ask, with its answer when there is one."""
-        return object_of(Ask, self._http.call("GET", f"/v1/asks/{_segment('ask_id', ask_id)}"))
+        return _same_ask(ask_id, self._http.call("GET", f"/v1/asks/{_segment('ask_id', ask_id)}"))
 
     def list(
         self,
@@ -217,7 +235,7 @@ class Asks:
 
     def cancel(self, ask_id: str) -> Ask:
         """Cancels an ask that nobody has answered yet. Only the key that sent it can do this."""
-        return object_of(Ask, self._http.call("DELETE", f"/v1/asks/{_segment('ask_id', ask_id)}"))
+        return _same_ask(ask_id, self._http.call("DELETE", f"/v1/asks/{_segment('ask_id', ask_id)}"))
 
     def wait(self, ask_id: str) -> Ask:
         """One wait call: the API holds it for some seconds and answers early when the ask is answered.
@@ -238,7 +256,7 @@ class Asks:
         return until_answered(
             timeout=limit,
             wait=lambda call_limit: self._wait_call(ask_id, call_limit),
-            get=lambda: self.get(ask_id),
+            get=lambda: self._last_read(ask_id),
             sleep=self._http.sleep,
             now=self._http.now,
         )
@@ -300,9 +318,15 @@ class Asks:
     def _wait_call(self, ask_id: str, limit: float) -> Ask:
         path = f"/v1/asks/{_segment('ask_id', ask_id)}/wait"
         answer = self._http.call("GET", path, only_once=True, timeout=limit)
-        ask = object_of(Ask, answer)
+        ask = _same_ask(ask_id, answer)
         named = whole_number(answer.headers.get("Retry-After"))
         return dataclasses.replace(ask, retry_after_s=named) if ask.retry_after_s is None and named else ask
+
+    def _last_read(self, ask_id: str) -> Ask:
+        """One short try, so that a wait ends soon after its limit, also when the API is silent."""
+        limit = min(LAST_READ_S, self._http.timeout)
+        path = f"/v1/asks/{_segment('ask_id', ask_id)}"
+        return _same_ask(ask_id, self._http.call("GET", path, only_once=True, timeout=limit))
 
 
 class Runs:
@@ -339,7 +363,7 @@ class Runs:
             step_label=step_label,
         )
         answer = self._http.call("POST", "/v1/runs", body=fields, idempotency_key=_key_of_write(idempotency_key))
-        return object_of(Run, answer, replayed=is_replayed(answer) or answer.status == 200)
+        return _written(Run, answer, replayed=is_replayed(answer, idempotency_key) or answer.status == 200)
 
     def get(self, run: str) -> Run:
         """One run."""
@@ -363,11 +387,11 @@ class Runs:
             text=text,
             progress=progress,
         )
-        self._http.call("PATCH", f"/v1/runs/{_segment('run', run)}", body=fields)
+        self._http.call("PATCH", f"/v1/runs/{_segment('run', run)}", body=fields, returns_nothing=202)
 
     def heartbeat(self, run: str) -> None:
         """Says that a run is still going, so that it does not become `stale`."""
-        self._http.call("PATCH", f"/v1/runs/{_segment('run', run)}", body={})
+        self._http.call("PATCH", f"/v1/runs/{_segment('run', run)}", body={}, returns_nothing=202)
 
     def end(
         self,
@@ -385,7 +409,7 @@ class Runs:
         fields = _given(result=result, text=text, url=url, body=body, body_type=body_type, language=language)
         path = f"/v1/runs/{_segment('run', run)}/end"
         answer = self._http.call("POST", path, body=fields, idempotency_key=_key_of_write(idempotency_key))
-        return object_of(Run, answer, replayed=is_replayed(answer))
+        return _written(Run, answer, replayed=is_replayed(answer, idempotency_key))
 
 
 class Channels:

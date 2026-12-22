@@ -20,7 +20,7 @@ from collections.abc import Callable, Mapping
 from contextlib import suppress
 from dataclasses import dataclass
 from email.message import Message
-from http.client import HTTPConnection, HTTPException, HTTPResponse, HTTPSConnection
+from http.client import CONTINUE, SWITCHING_PROTOCOLS, HTTPConnection, HTTPException, HTTPResponse, HTTPSConnection
 from typing import Any, TypeVar
 from urllib.error import URLError
 from urllib.parse import urlencode
@@ -33,6 +33,8 @@ T = TypeVar("T")
 
 _SEND_BYTES = 16_384
 _LONGEST_SOCKET_TIMEOUT = 2_000_000.0  # the platform refuses more than 2**31 milliseconds
+_LARGEST_BODY = 32 * 1024 * 1024  # no answer of the API comes near it, and a broken server could fill the memory
+_LARGEST_WHOLE_NUMBER = 2**63 - 1
 
 
 class _Deadline:
@@ -80,6 +82,15 @@ class _TimedSocket:
         return io.BufferedReader(_TimedReader(self._sock, self._deadline))
 
 
+class _HTTPResponse(HTTPResponse):
+    """Skips every interim answer. The platform knows only `100` and takes a `103` for the answer itself."""
+
+    def _read_status(self) -> tuple[str, int, str]:
+        version, status, reason = super()._read_status()  # type: ignore[misc]  # not in the platform's type hints
+        is_interim = 100 <= status < 200 and status != SWITCHING_PROTOCOLS
+        return version, CONTINUE if is_interim else status, reason
+
+
 class _HTTPConnection(HTTPConnection):
     """A connection whose `timeout` covers connecting, sending and reading together."""
 
@@ -109,7 +120,7 @@ class _HTTPConnection(HTTPConnection):
         raise failure
 
     def _response(self, sock: socket.socket, *args: Any, **options: Any) -> HTTPResponse:
-        return HTTPResponse(_TimedSocket(sock, self._deadline), *args, **options)  # type: ignore[arg-type]
+        return _HTTPResponse(_TimedSocket(sock, self._deadline), *args, **options)  # type: ignore[arg-type]
 
     def connect(self) -> None:
         super().connect()
@@ -190,6 +201,20 @@ class Answer:
     status: int
     headers: Message
     body: bytes
+    is_readable: bool = True
+    """False when it cannot be an answer of the API: it is too large, or packed, which nobody asked for."""
+
+
+def _answer_of(response: HTTPResponse) -> Answer:
+    """Reads the body, but never more than the largest one."""
+    length = response.length
+    if length is not None and length > _LARGEST_BODY:
+        return Answer(response.status, response.headers, b"", is_readable=False)
+    # With a known length, only a read without a limit notices that the body was cut off.
+    body = response.read(_LARGEST_BODY + 1) if length is None else response.read()
+    packing = ", ".join(response.headers.get_all("Content-Encoding", [])).strip().lower()
+    is_readable = len(body) <= _LARGEST_BODY and (not body or packing in ("", "identity"))
+    return Answer(response.status, response.headers, body if is_readable else b"", is_readable=is_readable)
 
 
 class Transport:
@@ -211,13 +236,11 @@ class Transport:
                 request.add_unredirected_header(name, value)
             request.add_unredirected_header("Authorization", f"Bearer {self._api_key}")
             with self._opener.open(request, timeout=timeout) as response:
-                answer = Answer(response.status, response.headers, response.read())
-        except (OSError, HTTPException) as error:
-            reason = _reason_of(error)
-        else:
-            if not 300 <= answer.status < 400:
-                return answer
+                if not 300 <= response.status < 400:
+                    return _answer_of(response)
             reason = "redirect"
+        except (OSError, HTTPException, ValueError) as error:  # the last one for a length that is no number
+            reason = _reason_of(error)
         # Raised out here so that the error does not lead back to frames of urllib that hold the key.
         raise BeepyNetworkError(self._origin, reason)
 
@@ -239,7 +262,7 @@ class Http:
     ) -> None:
         self._base_url = base_url
         self._user_agent = user_agent
-        self._timeout = timeout
+        self.timeout = timeout
         self._max_tries = max_tries
         self._on_retry = on_retry
         self._transport = Transport(origin, api_key, proxies=proxies)
@@ -255,12 +278,14 @@ class Http:
         query: Mapping[str, object] | None = None,
         body: object = None,
         idempotency_key: str | None = None,
+        returns_nothing: int | None = None,
         key_gone_is_done: bool = False,
         only_once: bool = False,
         timeout: float | None = None,
     ) -> Answer:
         """The `2xx` answer of a call, tried again where that can help, unless `only_once`.
 
+        `returns_nothing` is the one `2xx` status of a call without a result: a web page with a `200` is not its answer.
         With `key_gone_is_done`, a refused key on a later try means that an earlier one did the work. `timeout` is used
         instead of the client's.
         """
@@ -274,8 +299,8 @@ class Http:
             headers["Idempotency-Key"] = idempotency_key
 
         def attempt(number: int) -> Answer:
-            answer = self._transport.exchange(method, url, headers, content, timeout or self._timeout)
-            if 200 <= answer.status < 300:
+            answer = self._transport.exchange(method, url, headers, content, timeout or self.timeout)
+            if 200 <= answer.status < 300 or not answer.is_readable:
                 return answer
             error = _api_error(answer)
             if key_gone_is_done and number > 1 and error.status == 401 and error.code == "invalid_api_key":
@@ -283,11 +308,17 @@ class Http:
             raise error
 
         max_tries = 1 if only_once else self._max_tries
-        return with_retries(attempt, max_tries=max_tries, sleep=self.sleep, on_retry=self._on_retry)
+        answer = with_retries(attempt, max_tries=max_tries, sleep=self.sleep, on_retry=self._on_retry)
+        is_other_success = (
+            returns_nothing is not None and 200 <= answer.status < 300 and answer.status != returns_nothing
+        )
+        if is_other_success or not answer.is_readable:
+            raise unreadable(answer)
+        return answer
 
 
-def _unreadable(answer: Answer) -> BeepyApiError:
-    """A `2xx` answer that is not what the call returns. No other try can mend it: the work may be done."""
+def unreadable(answer: Answer) -> BeepyApiError:
+    """An answer that is not what the call returns. No other try can mend it: the work may be done."""
     return BeepyApiError(answer.status, f"http_{answer.status}", None, answer.headers.get("X-Request-Id"))
 
 
@@ -297,7 +328,7 @@ def object_of(model: type[T], answer: Answer, **ours: bool) -> T:
     if data is not None:
         with suppress(WrongTypeError):
             return read(model, data, **ours)
-    raise _unreadable(answer)
+    raise unreadable(answer)
 
 
 def page_of(item: type[T], answer: Answer) -> Page[T]:
@@ -306,7 +337,7 @@ def page_of(item: type[T], answer: Answer) -> Page[T]:
     if data is not None:
         with suppress(WrongTypeError):
             return read_page(item, data)
-    raise _unreadable(answer)
+    raise unreadable(answer)
 
 
 def json_of(answer: Answer) -> Any:
@@ -314,9 +345,9 @@ def json_of(answer: Answer) -> Any:
     if not answer.body:
         return None
     try:
-        return json.loads(answer.body)
+        return parsed(answer.body)
     except (ValueError, RecursionError):
-        raise _unreadable(answer) from None
+        raise unreadable(answer) from None
 
 
 def headers_of(answer: Answer) -> dict[str, str]:
@@ -324,8 +355,13 @@ def headers_of(answer: Answer) -> dict[str, str]:
     return {name: ", ".join(answer.headers.get_all(name, [])) for name in answer.headers}
 
 
-def is_replayed(answer: Answer) -> bool:
-    """Whether this is the stored answer of an earlier call with the same idempotency key."""
+def is_replayed(answer: Answer, idempotency_key: str | None) -> bool:
+    """Whether this is the stored answer of an earlier call with the caller's own idempotency key.
+
+    With a key that was made for this call it can only be the answer to an earlier try of the same call.
+    """
+    if idempotency_key is None:
+        return False
     return str(answer.headers.get("Idempotent-Replayed", "")).strip().lower() == "true"
 
 
@@ -352,9 +388,25 @@ def _json_bytes(body: object) -> bytes:
         raise BeepyConfigError(f"the body cannot be written as JSON: {error}") from None
 
 
+def parsed(body: bytes) -> Any:
+    """The JSON in `body`, or a `ValueError` or a `RecursionError`."""
+    return _printable(json.loads(body))
+
+
+def _printable(value: Any) -> Any:
+    """The same value; half an emoji, which nobody could print or save, becomes the sign for a broken character."""
+    if isinstance(value, str):
+        return re.sub("[\ud800-\udfff]", "\ufffd", value)
+    if isinstance(value, list):
+        return [_printable(item) for item in value]
+    if isinstance(value, dict):
+        return {_printable(name): _printable(item) for name, item in value.items()}
+    return value
+
+
 def _json_object(body: bytes) -> dict[str, Any] | None:
     try:
-        data = json.loads(body)
+        data = parsed(body)
     except (ValueError, RecursionError):
         return None
     return data if isinstance(data, dict) else None
@@ -380,12 +432,15 @@ def _query_text(name: str, value: object) -> str:
 
 
 def whole_number(text: str | None) -> int | None:
-    return int(text) if text is not None and re.fullmatch(r"[0-9]{1,15}", text := text.strip()) else None
+    """The number in a header, if it is one. One that is very large reads as the largest with 64 bits."""
+    if text is None or not re.fullmatch("[0-9]+", text := text.strip()):
+        return None
+    return min(int(text.lstrip("0")[:20] or 0), _LARGEST_WHOLE_NUMBER)
 
 
 def _api_error(answer: Answer) -> BeepyApiError:
     data = _json_object(answer.body) or {}
-    is_problem = isinstance(data.get("code"), str) and isinstance(data.get("title"), str)
+    is_problem = isinstance(data.get("code"), str) and data["code"] != "" and isinstance(data.get("title"), str)
     problem = read(Problem, data, strict=False) if is_problem else None
     wait = whole_number(answer.headers.get("Retry-After"))
     if wait is None and problem is not None and problem.retry_after_s is not None and problem.retry_after_s >= 0:

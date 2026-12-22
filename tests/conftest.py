@@ -2,6 +2,7 @@
 # Copyright (c) 2026 Joystery Ltd
 """A small HTTP server that behaves as a test tells it to."""
 
+import json
 import socket
 import threading
 from collections.abc import Callable, Iterator
@@ -10,6 +11,24 @@ import pytest
 
 Handler = Callable[[socket.socket, bytes], None]
 Serve = Callable[[Handler], str]
+
+
+def http(status: int, body: object = b"", *headers: str) -> bytes:
+    """An answer as it goes over the wire. A `body` that is not bytes is written as JSON."""
+    content = body if isinstance(body, bytes) else json.dumps(body).encode()
+    lines = [f"HTTP/1.1 {status} Text", f"Content-Length: {len(content)}", *headers]
+    return "\r\n".join(lines).encode() + b"\r\n\r\n" + content
+
+
+def in_turn(*answers: bytes) -> tuple[list[bytes], Handler]:
+    """The requests that came, and a handler that gives one answer after the other, the last one again and again."""
+    seen: list[bytes] = []
+
+    def handler(connection: socket.socket, request: bytes) -> None:
+        seen.append(request)
+        connection.sendall(answers[min(len(seen), len(answers)) - 1])
+
+    return seen, handler
 
 
 def _read_request(connection: socket.socket) -> bytes:
