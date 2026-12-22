@@ -1,8 +1,13 @@
 # SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Joystery Ltd
-"""The driver: reads one call per line, passes it to the SDK, and writes back what came. It judges nothing."""
+"""The driver: reads one call per line, passes it to the SDK, and writes back what came. It judges nothing.
 
+With `--async` it does the same with `AsyncBeepy`.
+"""
+
+import asyncio
 import dataclasses
+import inspect
 import json
 import os
 import sys
@@ -13,6 +18,7 @@ from typing import Any
 
 from beepyio import (
     Ask,
+    AsyncBeepy,
     Beepy,
     BeepyApiError,
     BeepyConfigError,
@@ -28,6 +34,8 @@ from beepyio._version import __version__
 
 _CLIENT_OPTIONS = {"timeout_s": "timeout", "max_tries": "max_tries", "user_agent": "user_agent"}
 _NOT_THE_APIS = ("extra", "replayed")
+_IS_ASYNC = "--async" in sys.argv[1:]
+_CLIENT: type[Beepy | AsyncBeepy] = AsyncBeepy if _IS_ASYNC else Beepy
 
 
 class DriverError(Exception):
@@ -54,6 +62,9 @@ class _Clock:
         except OSError as error:
             raise DriverError(f"the kit's sleep failed: {error}") from error
 
+    async def async_sleep(self, seconds: float) -> None:
+        self.sleep(seconds)
+
 
 def _ops() -> dict[str, dict[str, Any]]:
     """Every op as the kit describes it, by its name."""
@@ -67,6 +78,10 @@ def _method(start: object, op: dict[str, Any]) -> Callable[..., Any] | None:
     for name in op["names"]["python"]["access"]:
         found = getattr(found, name, None)
     return found if callable(found) else None
+
+
+async def _awaited(result: Any) -> Any:
+    return await result
 
 
 def _written(value: object) -> Any:
@@ -121,7 +136,7 @@ def _arguments(op: dict[str, Any], args: dict[str, Any]) -> tuple[list[Any], dic
     return first, named
 
 
-def _started_with(client: Beepy, clock: _Clock, args: dict[str, Any]) -> object:
+def _started_with(client: Beepy | AsyncBeepy, clock: _Clock, args: dict[str, Any]) -> object:
     """What the method is on: the ask, the result or the webhook secret that the kit gives, else the client."""
     if "secret" in args:
         tolerance = {"tolerance": args.pop("tolerance_s")} if "tolerance_s" in args else {}
@@ -146,15 +161,18 @@ def _call(message: dict[str, Any], ops: dict[str, dict[str, Any]]) -> dict[str, 
     try:
         given = message["client"]
         options = {name: given[key] for key, name in _CLIENT_OPTIONS.items() if key in given}
-        client = Beepy(given["api_key"], base_url=message["base_url"], on_retry=on_retry, **options)
+        client = _CLIENT(given["api_key"], base_url=message["base_url"], on_retry=on_retry, **options)
         clock = _Clock(message["kit_url"], message["now_ms"])
-        client._http.sleep, client._http.now = clock.sleep, clock.now
+        client._http.sleep = clock.async_sleep if _IS_ASYNC else clock.sleep
+        client._http.now = clock.now
         op, args = ops[message["op"]], dict(message["args"])
         method = _method(_started_with(client, clock, args), op)
         if method is None:
             raise DriverError(f"no op {message['op']}")
         first, named = _arguments(op, args)
         result = method(*first, **named)
+        if inspect.isawaitable(result):
+            result = asyncio.run(_awaited(result))
     except Exception as error:
         problem = error.problem if isinstance(error, BeepyApiError) else None
         return {
@@ -169,7 +187,7 @@ def _call(message: dict[str, Any], ops: dict[str, dict[str, Any]]) -> dict[str, 
 
 
 def _hello(ops: dict[str, dict[str, Any]]) -> dict[str, Any]:
-    client, on = Beepy("bpy_test_example"), {"Ask": Ask, "WaitResult": WaitResult, "Webhook": Webhook}
+    client, on = _CLIENT("bpy_test_example"), {"Ask": Ask, "WaitResult": WaitResult, "Webhook": Webhook}
     built = [
         name for name, op in ops.items() if all(_method(on.get(start, client), op) for start in op.get("on", ["Beepy"]))
     ]

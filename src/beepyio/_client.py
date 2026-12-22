@@ -9,6 +9,7 @@ from collections.abc import Callable, Mapping
 from typing import Any, Self
 from urllib.parse import unquote, urlsplit
 
+from beepyio._async import AsyncAsks, AsyncChannels, AsyncHttp, AsyncKey, AsyncPosts, AsyncRuns, awaited
 from beepyio._errors import BeepyConfigError, BeepyError
 from beepyio._http import ApiKey, Http, header_text, headers_of, json_of, plain, seconds
 from beepyio._models import RawResponse
@@ -20,8 +21,10 @@ _THIS_COMPUTER = ("127.0.0.1", "localhost", "::1")
 _USER_AGENT = f"beepy-sdk-python/{__version__} python/{sys.version_info.major}.{sys.version_info.minor}"
 
 
-class Beepy:
-    """The Beepy API with one key. It keeps no connection open, and threads may share it."""
+class _Client:
+    """What both clients have in common: the options and the environment."""
+
+    _http_type: type[Http]
 
     def __init__(
         self,
@@ -51,7 +54,7 @@ class Beepy:
         key.check()
         self._base_url = base_url.rstrip("/")
         url = urlsplit(base_url)
-        http = Http(
+        self._http = self._http_type(
             api_key=key,
             base_url=self._base_url,
             origin=f"{url.scheme}://{url.netloc}",
@@ -61,7 +64,28 @@ class Beepy:
             max_tries=_checked_tries(max_tries),
             on_retry=on_retry,
         )
-        self._http = http
+        self._add_resources(self._http)
+
+    def _add_resources(self, http: Http) -> None:
+        raise NotImplementedError
+
+    @classmethod
+    def from_env(cls) -> Self:
+        """A client with the key in `BEEPY_API_KEY` and, when it is set, the API address in `BEEPY_API_URL`."""
+        if not os.environ.get("BEEPY_API_KEY", "").strip():  # in no variable, for the same reason as in `__init__`
+            raise BeepyConfigError("the environment variable BEEPY_API_KEY is not set")
+        return cls(os.environ["BEEPY_API_KEY"], base_url=os.environ.get("BEEPY_API_URL", "").strip() or _BASE_URL)
+
+    def __repr__(self) -> str:
+        return f"{type(self).__name__}(base_url={self._base_url!r})"
+
+
+class Beepy(_Client):
+    """The Beepy API with one key. It keeps no connection open, and threads may share it."""
+
+    _http_type = Http
+
+    def _add_resources(self, http: Http) -> None:
         self.key = Key(http)
         """The key itself: what it may do, and how to revoke it."""
         self.posts = Posts(http)
@@ -72,13 +96,6 @@ class Beepy:
         """Report the progress of a job."""
         self.channels = Channels(http)
         """The channels this key reaches."""
-
-    @classmethod
-    def from_env(cls) -> Self:
-        """A client with the key in `BEEPY_API_KEY` and, when it is set, the API address in `BEEPY_API_URL`."""
-        if not os.environ.get("BEEPY_API_KEY", "").strip():  # in no variable, for the same reason as in `__init__`
-            raise BeepyConfigError("the environment variable BEEPY_API_KEY is not set")
-        return cls(os.environ["BEEPY_API_KEY"], base_url=os.environ.get("BEEPY_API_URL", "").strip() or _BASE_URL)
 
     def request(
         self,
@@ -95,7 +112,7 @@ class Beepy:
         """
         if not isinstance(method, str) or not re.fullmatch("[A-Z]+", method):
             raise BeepyConfigError("method must be an HTTP method in capital letters, such as GET")
-        answer = self._http.call(
+        call = self._http.call(
             plain(method),
             _checked_path(path),
             query=query,
@@ -103,10 +120,42 @@ class Beepy:
             idempotency_key=None if idempotency_key is None else header_text("idempotency_key", idempotency_key),
             only_once=method not in ("GET", "DELETE") and idempotency_key is None,
         )
-        return RawResponse(status=answer.status, headers=headers_of(answer), json=json_of(answer))
+        return self._http.run(
+            call, lambda answer: RawResponse(status=answer.status, headers=headers_of(answer), json=json_of(answer))
+        )
 
-    def __repr__(self) -> str:
-        return f"Beepy(base_url={self._base_url!r})"
+
+class AsyncBeepy(_Client):
+    """The client for `async` code: the options, methods and results of `Beepy`, with `await` in front of a call.
+
+    Make one per program, also at the top of a module: it keeps no connection open and belongs to no event loop. After
+    an `async with` block, do not use it any more. It works with `asyncio`, not with `trio`.
+
+    Each request runs in a thread of its own; a pause holds none. A call that is cancelled ends at once and is not tried
+    again, but a post or an ask that was already on its way may still arrive. To repeat such a call without sending it
+    twice, give both the same `idempotency_key`.
+    """
+
+    _http_type = AsyncHttp
+    request = awaited(Beepy.request)
+
+    def _add_resources(self, http: Http) -> None:
+        self.key = AsyncKey(http)
+        """The key itself: what it may do, and how to revoke it."""
+        self.posts = AsyncPosts(http)
+        """Send, read, resolve and retract posts."""
+        self.asks = AsyncAsks(http)
+        """Send asks and wait for their answers."""
+        self.runs = AsyncRuns(http)
+        """Report the progress of a job."""
+        self.channels = AsyncChannels(http)
+        """The channels this key reaches."""
+
+    async def __aenter__(self) -> Self:
+        return self
+
+    async def __aexit__(self, *_: object) -> None:
+        """Closes nothing: no connection is kept open."""
 
 
 def _fault_of_url(base_url: object) -> str | None:

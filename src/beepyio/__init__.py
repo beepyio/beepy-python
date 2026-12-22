@@ -2,7 +2,7 @@
 # Copyright (c) 2026 Joystery Ltd
 """The Beepy SDK for Python: posts and asks to yourself and your team in the Beepy mobile app."""
 
-from beepyio._client import Beepy
+from beepyio._client import AsyncBeepy, Beepy
 from beepyio._errors import BeepyApiError, BeepyConfigError, BeepyError, BeepyNetworkError, BeepyWebhookError
 from beepyio._models import (
     AnswerValue,
@@ -44,6 +44,7 @@ __all__ = [
     "AskEscalation",
     "AskOption",
     "AskQuestion",
+    "AsyncBeepy",
     "Beepy",
     "BeepyApiError",
     "BeepyConfigError",

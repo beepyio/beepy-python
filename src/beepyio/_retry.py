@@ -3,7 +3,7 @@
 """When another try can help, and how long to wait before it."""
 
 import random
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from typing import TypeVar
 
 from beepyio._errors import BeepyApiError, BeepyError, BeepyNetworkError
@@ -31,18 +31,18 @@ def wait_before(next_try: int, error: BeepyApiError | BeepyNetworkError) -> floa
     return (1 if next_try == 2 else 2) * (1 + random.random() / 4)  # noqa: S311  spreads load, hides nothing
 
 
-def with_retries(
-    attempt: Callable[[int], T],
+async def with_retries(
+    attempt: Callable[[int], Awaitable[T]],
     *,
     max_tries: int,
-    sleep: Callable[[float], None],
+    sleep: Callable[[float], Awaitable[None]],
     on_retry: Callable[[BeepyError, float, int], None] | None,
 ) -> T:
     """Calls `attempt` with the number of the try until it returns, or until another try cannot help."""
     number = 1
     while True:
         try:
-            return attempt(number)
+            return await attempt(number)
         except (BeepyApiError, BeepyNetworkError) as error:
             wait = wait_before(number + 1, error)
             if number >= max_tries or wait > _LONGEST_WAIT_S or not can_help(error):
@@ -51,4 +51,4 @@ def with_retries(
         number += 1
         if on_retry is not None:
             on_retry(failure, wait, number)
-        sleep(wait)
+        await sleep(wait)

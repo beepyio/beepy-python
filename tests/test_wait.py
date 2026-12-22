@@ -2,6 +2,7 @@
 # Copyright (c) 2026 Joystery Ltd
 """The wait for an answer, where the kit does not look: the time limit of each call, and an API that misbehaves."""
 
+import asyncio
 import json
 import socket
 from collections.abc import Callable
@@ -29,7 +30,7 @@ class Script:
         self.limits: list[float] = []
         self.pauses: list[float] = []
 
-    def wait(self, limit: float) -> Ask:
+    async def wait(self, limit: float) -> Ask:
         self.limits.append(limit)
         self.time += min(self.call_takes, limit)
         outcome = self.outcomes.pop(0) if len(self.outcomes) > 1 else self.outcomes[0]
@@ -37,13 +38,16 @@ class Script:
             raise outcome
         return outcome
 
-    def sleep(self, seconds: float) -> None:
+    async def sleep(self, seconds: float) -> None:
         self.pauses.append(seconds)
         self.time += seconds
 
     def run(self, timeout: float, last: Ask = PENDING) -> WaitResult:
-        return until_answered(
-            timeout=timeout, wait=self.wait, get=lambda: last, sleep=self.sleep, now=lambda: self.time
+        async def read_last() -> Ask:
+            return last
+
+        return asyncio.run(
+            until_answered(timeout=timeout, wait=self.wait, get=read_last, sleep=self.sleep, now=lambda: self.time)
         )
 
 

@@ -2,7 +2,7 @@
 # Copyright (c) 2026 Joystery Ltd
 """Waiting until an ask is answered, over as many calls as it takes."""
 
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 
 from beepyio._errors import BeepyApiError, BeepyNetworkError
 from beepyio._models import Ask, WaitResult
@@ -20,19 +20,19 @@ def _is_busy(error: BeepyApiError | BeepyNetworkError) -> bool:
     return error.status == 429 or error.status >= 500
 
 
-def until_answered(
+async def until_answered(
     *,
     timeout: float,
-    wait: Callable[[float], Ask],
-    get: Callable[[], Ask],
-    sleep: Callable[[float], None],
+    wait: Callable[[float], Awaitable[Ask]],
+    get: Callable[[], Awaitable[Ask]],
+    sleep: Callable[[float], Awaitable[None]],
     now: Callable[[], float],
 ) -> WaitResult:
     """Calls `wait` with its time limit until the ask is no longer pending. When the time is up, `get` decides."""
     deadline = now() + timeout
     while (left := deadline - now()) > 0:
         try:
-            ask = wait(min(WAIT_CALL_S, left))
+            ask = await wait(min(WAIT_CALL_S, left))
         except (BeepyApiError, BeepyNetworkError) as error:
             if not _is_busy(error):
                 raise
@@ -43,6 +43,6 @@ def until_answered(
             pause = max(_PAUSE_S, ask.retry_after_s or 0)
         left = deadline - now()
         if left > 0:
-            sleep(min(pause, left))
-    ask = get()
+            await sleep(min(pause, left))
+    ask = await get()
     return WaitResult(ask=ask, end="open" if ask.status == "pending" else ask.status)

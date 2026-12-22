@@ -25,7 +25,7 @@ def _type(hint: Any) -> str:
 
 
 def _call(function: Callable[..., Any]) -> str:
-    """The arguments and the result. Those that go by name only have no order, so they are sorted."""
+    """The arguments and the result, with `async` when the call is awaited. Arguments by name have no order: sorted."""
     signature = inspect.signature(function)
     by_place: list[str] = []
     by_name: list[str] = []
@@ -36,7 +36,8 @@ def _call(function: Callable[..., Any]) -> str:
         (by_name if p.kind is p.KEYWORD_ONLY else by_place).append(f"{p.name}: {_type(p.annotation)}{default}")
     arguments = by_place + (["*", *sorted(by_name)] if by_name else [])
     returns = signature.return_annotation
-    return f"({', '.join(arguments)})" + ("" if returns is signature.empty else f" -> {_type(returns)}")
+    is_async = "async " if inspect.iscoroutinefunction(function) else ""
+    return f"({', '.join(arguments)})" + ("" if returns is signature.empty else f" -> {is_async}{_type(returns)}")
 
 
 def _methods(name: str, thing: object) -> Iterator[str]:
@@ -64,9 +65,10 @@ def _lines_of(name: str, thing: type[Any]) -> Iterator[str]:
 def lines() -> list[str]:
     """Every public name with its type or its arguments."""
     found = [line for name in beepyio.__all__ for line in _lines_of(name, getattr(beepyio, name))]
-    for resource, thing in vars(beepyio.Beepy("bpy_test_example")).items():
-        if not resource.startswith("_"):
-            found += _methods(f"Beepy.{resource}", thing)
+    for client in (beepyio.Beepy, beepyio.AsyncBeepy):
+        for resource, thing in vars(client("bpy_test_example")).items():
+            if not resource.startswith("_"):
+                found += _methods(f"{client.__name__}.{resource}", thing)
     return sorted(found)
 
 

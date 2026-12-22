@@ -16,7 +16,7 @@ import ssl
 import sys
 import time
 import urllib.request
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Coroutine, Mapping
 from contextlib import suppress
 from dataclasses import dataclass
 from email.message import Message
@@ -29,6 +29,7 @@ from beepyio._errors import BeepyApiError, BeepyConfigError, BeepyError, BeepyNe
 from beepyio._models import Page, Problem, WrongTypeError, read, read_page
 from beepyio._retry import with_retries
 
+R = TypeVar("R")
 T = TypeVar("T")
 
 _SEND_BYTES = 16_384
@@ -37,11 +38,14 @@ _LARGEST_BODY = 32 * 1024 * 1024  # no answer of the API comes near it, and a br
 _LARGEST_WHOLE_NUMBER = 2**63 - 1
 
 
-class _Deadline:
+class Deadline:
     """The moment an exchange must be over."""
 
     def __init__(self, seconds: float) -> None:
         self._end = time.monotonic() + seconds
+
+    def covers(self, sock: socket.socket) -> None:
+        """Hears of every connection before it is opened."""
 
     def left(self) -> float:
         """The seconds that are left; a `TimeoutError` when there are none."""
@@ -51,10 +55,16 @@ class _Deadline:
         return min(left, _LONGEST_SOCKET_TIMEOUT)
 
 
+class _Request(urllib.request.Request):
+    """A request that knows when it must be over."""
+
+    deadline: Deadline
+
+
 class _TimedReader(io.RawIOBase):
     """Reads from a socket, each time with only the time that is left."""
 
-    def __init__(self, sock: socket.socket, deadline: _Deadline) -> None:
+    def __init__(self, sock: socket.socket, deadline: Deadline) -> None:
         self._sock = sock
         self._raw = sock.makefile("rb", buffering=0)
         self._deadline = deadline
@@ -74,7 +84,7 @@ class _TimedReader(io.RawIOBase):
 class _TimedSocket:
     """The one part of a socket that `HTTPResponse` uses."""
 
-    def __init__(self, sock: socket.socket, deadline: _Deadline) -> None:
+    def __init__(self, sock: socket.socket, deadline: Deadline) -> None:
         self._sock = sock
         self._deadline = deadline
 
@@ -96,7 +106,7 @@ class _HTTPConnection(HTTPConnection):
 
     def __init__(self, host: str, port: int | None = None, timeout: float = 15.0, *args: Any, **options: Any) -> None:
         super().__init__(host, port, timeout, *args, **options)
-        self._deadline = _Deadline(timeout)
+        self.deadline = Deadline(timeout)
         self._create_connection = self._open_socket
         self.response_class = self._response  # type: ignore[assignment]
 
@@ -107,8 +117,9 @@ class _HTTPConnection(HTTPConnection):
         for i, (family, kind, protocol, _name, target) in enumerate(found):
             sock = None
             try:
-                share = self._deadline.left() / (len(found) - i)
+                share = self.deadline.left() / (len(found) - i)
                 sock = socket.socket(family, kind, protocol)
+                self.deadline.covers(sock)
                 sock.settimeout(share)
                 sock.connect(target)
             except OSError as error:
@@ -120,17 +131,17 @@ class _HTTPConnection(HTTPConnection):
         raise failure
 
     def _response(self, sock: socket.socket, *args: Any, **options: Any) -> HTTPResponse:
-        return _HTTPResponse(_TimedSocket(sock, self._deadline), *args, **options)  # type: ignore[arg-type]
+        return _HTTPResponse(_TimedSocket(sock, self.deadline), *args, **options)  # type: ignore[arg-type]
 
     def connect(self) -> None:
         super().connect()
-        self.sock.settimeout(self._deadline.left())  # for the TLS handshake that may follow
+        self.sock.settimeout(self.deadline.left())  # for the TLS handshake that may follow
 
     def send(self, data: Any) -> None:
         if self.sock is None:
             self.connect()
         for start in range(0, len(data), _SEND_BYTES):
-            self.sock.settimeout(self._deadline.left())
+            self.sock.settimeout(self.deadline.left())
             super().send(data[start : start + _SEND_BYTES])
 
 
@@ -138,9 +149,20 @@ class _HTTPSConnection(HTTPSConnection, _HTTPConnection):
     """The same over TLS."""
 
 
+def _within(deadline: Deadline, kind: type[_HTTPConnection]) -> Callable[..., _HTTPConnection]:
+    """Makes a connection of this kind that keeps to a deadline which has already begun."""
+
+    def connection(host: str, **options: Any) -> _HTTPConnection:
+        made = kind(host, **options)
+        made.deadline = deadline
+        return made
+
+    return connection
+
+
 class _HTTPHandler(urllib.request.HTTPHandler):
-    def http_open(self, request: urllib.request.Request) -> HTTPResponse:
-        return self.do_open(_HTTPConnection, request)
+    def http_open(self, request: _Request) -> HTTPResponse:  # type: ignore[override]  # nothing else is opened
+        return self.do_open(_within(request.deadline, _HTTPConnection), request)
 
 
 class _HTTPSHandler(urllib.request.HTTPSHandler):
@@ -148,8 +170,8 @@ class _HTTPSHandler(urllib.request.HTTPSHandler):
         super().__init__(context=context)
         self._tls = context
 
-    def https_open(self, request: urllib.request.Request) -> HTTPResponse:
-        return self.do_open(_HTTPSConnection, request, context=self._tls)
+    def https_open(self, request: _Request) -> HTTPResponse:  # type: ignore[override]
+        return self.do_open(_within(request.deadline, _HTTPSConnection), request, context=self._tls)
 
 
 def _tls_context() -> ssl.SSLContext:
@@ -239,15 +261,24 @@ class Transport:
     """Sends requests to one host. It keeps no connection and no cookie, so threads may share it."""
 
     def __init__(self, origin: str, api_key: ApiKey, *, proxies: bool) -> None:
-        self._origin = origin
+        self.origin = origin
         self._api_key = api_key
         self._opener = _opener(proxies=proxies)
 
-    def exchange(self, method: str, url: str, headers: Mapping[str, str], body: bytes | None, timeout: float) -> Answer:
-        """One request and its answer, or a `BeepyNetworkError`."""
+    def exchange(
+        self,
+        method: str,
+        url: str,
+        headers: Mapping[str, str],
+        body: bytes | None,
+        timeout: float,
+        deadline: Deadline | None = None,
+    ) -> Answer:
+        """One request and its answer, or a `BeepyNetworkError`. A `deadline` that has begun is used as it is."""
         interruption: BaseException | None = None
         try:
-            request = urllib.request.Request(url, data=body, method=method)  # noqa: S310  the client checked the scheme
+            request = _Request(url, data=body, method=method)
+            request.deadline = deadline or Deadline(timeout)
             for name, value in headers.items():
                 request.add_unredirected_header(name, value)
             request.add_unredirected_header("Authorization", self._api_key.authorization())
@@ -263,11 +294,20 @@ class Transport:
         # Raised out here so that the error does not lead back to frames of urllib that hold the key.
         if interruption is not None:
             raise interruption
-        raise BeepyNetworkError(self._origin, reason)
+        raise BeepyNetworkError(self.origin, reason)
+
+
+def as_it_is(result: Any) -> Any:
+    """The result itself."""
+    return result
 
 
 class Http:
-    """Makes the calls of one client: the key, the headers, the retries, and the errors."""
+    """Makes the calls of one client: the key, the headers, the retries, and the errors.
+
+    `run`, `pause` and `send` are what the client for `async` code does in another way. Everything else is the same for
+    both.
+    """
 
     def __init__(
         self,
@@ -288,10 +328,28 @@ class Http:
         self._on_retry = on_retry
         self._transport = Transport(origin, api_key, proxies=proxies)
         # A test puts its own in the place of these two.
-        self.sleep: Callable[[float], None] = time.sleep
+        self.sleep: Callable[[float], Any] = time.sleep
         self.now: Callable[[], float] = time.monotonic
 
-    def call(
+    def run(self, call: Coroutine[Any, Any, R], read: Callable[[R], T] = as_it_is) -> T:
+        """What `read` makes of the result of `call`. Requests and pauses block here, so it ends in one step."""
+        try:
+            call.send(None)
+        except StopIteration as end:
+            result: R = end.value
+        else:
+            raise AssertionError("a call of the blocking client waited for an event loop")
+        return read(result)
+
+    async def pause(self, wait: float) -> None:
+        """Lets `wait` seconds pass."""
+        self.sleep(wait)
+
+    async def send(self, method: str, url: str, headers: Mapping[str, str], body: bytes | None, limit: float) -> Answer:
+        """One request and its answer, within `limit` seconds."""
+        return self._transport.exchange(method, url, headers, body, limit)
+
+    async def call(
         self,
         method: str,
         path: str,
@@ -319,8 +377,8 @@ class Http:
         if idempotency_key is not None:
             headers["Idempotency-Key"] = idempotency_key
 
-        def attempt(number: int) -> Answer:
-            answer = self._transport.exchange(method, url, headers, content, timeout or self.timeout)
+        async def attempt(number: int) -> Answer:
+            answer = await self.send(method, url, headers, content, timeout or self.timeout)
             if 200 <= answer.status < 300 or not answer.is_readable:
                 return answer
             error = _api_error(answer)
@@ -329,7 +387,7 @@ class Http:
             raise error
 
         max_tries = 1 if only_once else self._max_tries
-        answer = with_retries(attempt, max_tries=max_tries, sleep=self.sleep, on_retry=self._on_retry)
+        answer = await with_retries(attempt, max_tries=max_tries, sleep=self.pause, on_retry=self._on_retry)
         is_other_success = (
             returns_nothing is not None and 200 <= answer.status < 300 and answer.status != returns_nothing
         )

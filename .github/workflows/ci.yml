@@ -133,5 +133,7 @@ jobs:
           uv sync --locked
       - name: Every case of the kit
         run: node scripts/kit --driver "uv run --no-sync python -m kit_driver"
+      - name: Every case of the kit with AsyncBeepy
+        run: node scripts/kit --driver "uv run --no-sync python -m kit_driver --async"
       - name: Tests with the kit (api.txt against its names, the README against its mock)
         run: BEEPY_KIT_DIR="$PWD/.kit" uv run --no-sync pytest

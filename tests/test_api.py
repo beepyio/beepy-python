@@ -168,7 +168,15 @@ class Kit:
             for op in self.interface["ops"]
             for line in (self.webhook(op) if op["op"] == "webhook.verify" else self.method(op))
         ]
-        return sorted([*self.types(), *self.errors(), *self.client(), *ops])
+        ours = [*self.client(), *ops]
+        awaited = [with_await(line) for line in ours if line.startswith("Beepy")]
+        return sorted([*self.types(), *self.errors(), *ours, *awaited])
+
+
+def with_await(line: str) -> str:
+    """The same line for `AsyncBeepy`: the same name, arguments and result, and only the calls are awaited."""
+    is_call = not line.startswith(("Beepy(", "Beepy.from_env("))
+    return "Async" + (line.replace(" -> ", " -> async ") if is_call else line)
 
 
 @pytest.mark.skipif("BEEPY_KIT_DIR" not in os.environ, reason="needs the kit")
