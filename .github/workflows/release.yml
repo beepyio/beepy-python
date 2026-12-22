@@ -131,7 +131,6 @@ jobs:
       issues: write # release-please marks the Release PR as released
       pull-requests: write # the same
       id-token: write # PyPI's short-lived token, and the signature of the attestations
-      attestations: write # where the files were built
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
