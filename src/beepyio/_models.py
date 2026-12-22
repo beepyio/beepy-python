@@ -157,7 +157,8 @@ class PostWriteResult(Post):
     ignored_tags: list[IgnoredTag]
     """The tags that were left out."""
     replayed: bool = False
-    """True when this is the stored answer of an earlier call with the same idempotency key."""
+    """True when this is the stored answer of an earlier call with the same `idempotency_key`. Without a key of your own
+    it is always false. With one it may also be true when this very call was tried twice."""
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -274,7 +275,8 @@ class Ask:
     extra: dict[str, Any] = field(default_factory=dict)
     """Fields the API sent that this release does not know."""
     replayed: bool = False
-    """True when this is the stored answer of an earlier call with the same idempotency key."""
+    """True when this is the stored answer of an earlier call with the same `idempotency_key`. Without a key of your own
+    it is always false. With one it may also be true when this very call was tried twice."""
 
     @_only_called
     def approved(self, question: str = "confirm", option: str = "approve") -> bool:
@@ -298,7 +300,8 @@ class WaitResult:
     end: str
     """`answered`, `expired`, `cancelled`, or `open` when the time ran out first. A status that is new is kept."""
     replayed: bool = False
-    """True when the ask was there already: it was created by an earlier call with the same idempotency key."""
+    """True when the ask was there already: an earlier call with the same `idempotency_key` made it. With a key of your
+    own it may also be true when this very call was tried twice."""
 
     @_only_called
     def approved(self, question: str = "confirm", option: str = "approve") -> bool:
@@ -338,7 +341,8 @@ class Run:
     extra: dict[str, Any] = field(default_factory=dict)
     """Fields the API sent that this release does not know."""
     replayed: bool = False
-    """True when the run was there already, or when this is the stored answer of an earlier call."""
+    """True when the run was there already, or when this is the stored answer of an earlier call with the same
+    `idempotency_key`. With a key of your own it may also be true when this very call was tried twice."""
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -535,7 +539,7 @@ class RawResponse:
     status: int
     """The HTTP status."""
     headers: dict[str, str]
-    """By the names the API sent. A header that came more than once is one text, with commas."""
+    """By their names in small letters. A header that came more than once is one text, with commas."""
     json: Any = None
     """The JSON of the body; None when there was no body."""
 

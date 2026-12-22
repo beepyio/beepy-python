@@ -73,7 +73,7 @@ def test_how_a_query_is_sent(serve: Serve, query: dict[str, Any], sent: str) -> 
     answer = Beepy(KEY, base_url=serve(handler)).request("GET", "/v1/posts", query=query)
     assert lines == [f"GET /v1/posts{sent} HTTP/1.1"]
     assert (answer.status, answer.json) == (200, None)
-    assert answer.headers["X-Part"] == "a, b"
+    assert answer.headers == {"x-part": "a, b", "content-length": "4"}
 
 
 @pytest.mark.parametrize("body", [{"at": object()}, float("nan"), "\ud800"])

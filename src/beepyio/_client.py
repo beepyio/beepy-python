@@ -10,7 +10,7 @@ from typing import Any, Self
 from urllib.parse import unquote, urlsplit
 
 from beepyio._errors import BeepyConfigError, BeepyError
-from beepyio._http import Http, header_text, headers_of, json_of, seconds
+from beepyio._http import ApiKey, Http, header_text, headers_of, json_of, plain, seconds
 from beepyio._models import RawResponse
 from beepyio._resources import Asks, Channels, Key, Posts, Runs
 from beepyio._version import __version__
@@ -21,7 +21,10 @@ _USER_AGENT = f"beepy-sdk-python/{__version__} python/{sys.version_info.major}.{
 
 
 class Beepy:
-    """The Beepy API with one key. It keeps no connection open, and threads may share it."""
+    """The Beepy API with one key. It keeps no connection open, and threads may share it.
+
+    Every call blocks until its answer is there. In `async` code, call it with `asyncio.to_thread`.
+    """
 
     def __init__(
         self,
@@ -41,12 +44,21 @@ class Beepy:
         `user_agent` is a product token that stands in front of the SDK's own. `on_retry` hears every retry before its
         wait: the error, the wait in seconds, and the number of the next try.
         """
-        self._base_url, origin = _checked_url(base_url)
+        key = ApiKey(api_key)
+        del api_key  # an error from here on may end up in a crash report that lists the variables
+        self._base_url = ""  # the client can be printed from here on
+        fault = _fault_of_url(base_url)
+        if fault is not None:
+            del base_url  # it may hold a password, or the key in the wrong place
+            raise BeepyConfigError(fault)
+        key.check()
+        self._base_url = base_url.rstrip("/")
+        url = urlsplit(base_url)
         http = Http(
-            api_key=_checked_key(api_key),
+            api_key=key,
             base_url=self._base_url,
-            origin=origin,
-            proxies=urlsplit(origin).hostname not in _THIS_COMPUTER,  # one could read the key: it may be plain HTTP
+            origin=f"{url.scheme}://{url.netloc}",
+            proxies=url.hostname not in _THIS_COMPUTER,  # one could read the key: it may be plain HTTP
             user_agent=_USER_AGENT if user_agent is None else f"{header_text('user_agent', user_agent)} {_USER_AGENT}",
             timeout=seconds("timeout", timeout),
             max_tries=_checked_tries(max_tries),
@@ -67,10 +79,9 @@ class Beepy:
     @classmethod
     def from_env(cls) -> Self:
         """A client with the key in `BEEPY_API_KEY` and, when it is set, the API address in `BEEPY_API_URL`."""
-        api_key = os.environ.get("BEEPY_API_KEY", "")
-        if not api_key.strip():
+        if not os.environ.get("BEEPY_API_KEY", "").strip():  # in no variable, for the same reason as in `__init__`
             raise BeepyConfigError("the environment variable BEEPY_API_KEY is not set")
-        return cls(api_key, base_url=os.environ.get("BEEPY_API_URL", "").strip() or _BASE_URL)
+        return cls(os.environ["BEEPY_API_KEY"], base_url=os.environ.get("BEEPY_API_URL", "").strip() or _BASE_URL)
 
     def request(
         self,
@@ -88,7 +99,7 @@ class Beepy:
         if not isinstance(method, str) or not re.fullmatch("[A-Z]+", method):
             raise BeepyConfigError("method must be an HTTP method in capital letters, such as GET")
         answer = self._http.call(
-            method,
+            plain(method),
             _checked_path(path),
             query=query,
             body=json,
@@ -101,20 +112,10 @@ class Beepy:
         return f"Beepy(base_url={self._base_url!r})"
 
 
-def _checked_key(api_key: object) -> str:
-    """The key without white space around it. No error here quotes it."""
-    key = api_key.strip() if isinstance(api_key, str) else ""
-    if not key:
-        raise BeepyConfigError("api_key must be a text that is not empty")
-    if any(not "!" <= character <= "~" for character in key):
-        raise BeepyConfigError("api_key holds a character that an API key never has, such as a space or a line break")
-    return key
-
-
-def _checked_url(base_url: object) -> tuple[str, str]:
-    """The API address without slashes at its end, and its scheme and host. No error here quotes it."""
+def _fault_of_url(base_url: object) -> str | None:
+    """What is wrong with an API address, if anything. It is not quoted."""
     if not isinstance(base_url, str) or any(not "!" <= character <= "~" for character in base_url):
-        raise BeepyConfigError("base_url is not a URL")
+        return "base_url is not a URL"
     try:
         url = urlsplit(base_url)
         host = url.hostname or ""
@@ -123,12 +124,12 @@ def _checked_url(base_url: object) -> tuple[str, str]:
     except ValueError:
         usable = False
     if not usable or url.scheme not in ("https", "http"):
-        raise BeepyConfigError("base_url is not a URL that starts with https://")
+        return "base_url is not a URL that starts with https://"
     if "@" in url.netloc or "?" in base_url or "#" in base_url:
-        raise BeepyConfigError("base_url must hold no user name, password, query or fragment")
+        return "base_url must hold no user name, password, query or fragment"
     if url.scheme == "http" and host not in _THIS_COMPUTER:
-        raise BeepyConfigError("base_url must use https; plain http is only for 127.0.0.1, localhost and [::1]")
-    return base_url.rstrip("/"), f"{url.scheme}://{url.netloc}"
+        return "base_url must use https; plain http is only for 127.0.0.1, localhost and [::1]"
+    return None
 
 
 def _checked_path(path: object) -> str:

@@ -15,7 +15,7 @@ from typing import Any
 
 import pytest
 
-from beepyio import BeepyConfigError, BeepyWebhookError, Webhook
+from beepyio import BeepyConfigError, BeepyError, BeepyWebhookError, Webhook
 
 RAW = b"example-key-not-a-real-one"
 SECRET = "whsec_" + base64.b64encode(RAW).decode()
@@ -172,6 +172,51 @@ def test_an_ask_that_cannot_be_read_in_full_is_none(options: Any) -> None:
     event = at(NOW).verify(body, headers(body))
     assert (event.ask, event.run) == (None, None)
     assert event.data == data
+
+
+def variables_of(error: BaseException) -> str:
+    frames = [f for f, _ in traceback.walk_tb(error.__traceback__) if "beepyio" in f.f_code.co_filename]
+    assert frames
+    return "\n".join(f"{name} = {value!r}" for frame in frames for name, value in frame.f_locals.items())
+
+
+@pytest.mark.parametrize("given", [(SECRET, 0), (SECRET, "300"), (f"{SECRET}!", 300), (SECRET.encode(), 300)])
+def test_a_wrong_option_shows_no_secret_in_a_crash_report(given: tuple[Any, Any]) -> None:
+    with pytest.raises(BeepyError) as caught:
+        Webhook(*given)
+    assert SECRET.removeprefix("whsec_") not in variables_of(caught.value)
+
+
+@pytest.mark.parametrize("kind", [bytearray, memoryview])
+def test_bytes_of_another_kind_are_a_body(kind: Callable[[bytes], Any]) -> None:
+    assert at(NOW).verify(kind(BODY), headers()).type == "ask.answered"
+    assert reason_of(lambda: at(NOW).verify(kind(BODY + b" "), headers())) == "no_matching_signature"
+
+
+def test_large_whole_numbers_come_back_unchanged() -> None:
+    data = {"n": 2**63 - 1, "ask": {"id": "a1", "metadata": {"n": -(2**63)}}}
+    body = json.dumps({"type": "ask.answered", "data": data}).encode()
+    event = at(NOW).verify(body, headers(body))
+    assert event.data == data
+    assert event.ask is not None
+    assert event.ask.metadata == {"n": -(2**63)}
+
+
+def test_half_an_emoji_can_be_printed() -> None:
+    body = json.dumps({"type": "ask.answered", "data": {"ask": {"title": "\ud83d"}}}).encode()
+    event = at(NOW).verify(body, headers(body))
+    assert event.ask is not None
+    assert event.ask.title == "\ufffd"
+    f"{event}".encode()
+
+
+@pytest.mark.parametrize("status", ["superseded", "Answered", ""])
+def test_a_status_that_is_new_is_no_approval(status: str) -> None:
+    ask = {"id": "a1", "status": status, "answer": {"answers": {"confirm": {"options": ["approve"]}}}}
+    body = json.dumps({"type": "ask.answered", "data": {"ask": ask}}).encode()
+    event = at(NOW).verify(body, headers(body))
+    assert event.ask is not None
+    assert event.ask.approved() is False
 
 
 def test_the_secret_never_shows() -> None:

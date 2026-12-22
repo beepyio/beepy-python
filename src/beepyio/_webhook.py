@@ -27,7 +27,9 @@ class Webhook:
         is how many seconds the time of an event may be from the clock of this computer, earlier or later. It keeps out
         an event that somebody caught and sends again.
         """
+        self._tolerance = 0.0  # the object can be printed from here on
         self._secret = _decoded(secret.strip().removeprefix("whsec_") if isinstance(secret, str) else "")
+        del secret  # an error from here on may end up in a crash report that lists the variables
         if not self._secret:
             raise BeepyWebhookError("bad_secret")
         self._tolerance = seconds("tolerance", tolerance)
@@ -77,8 +79,8 @@ def _decoded(text: str) -> bytes:
 
 def _checked_payload(payload: object) -> bytes | None:
     """The bytes of the body, or None for a text that no body in UTF-8 can hold."""
-    if isinstance(payload, bytes):
-        return payload
+    if isinstance(payload, (bytes, bytearray, memoryview)):
+        return bytes(payload)
     if not isinstance(payload, str):
         raise BeepyConfigError("payload must be the raw body as received, in bytes or text, not JSON that was parsed")
     try:

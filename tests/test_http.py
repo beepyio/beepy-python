@@ -117,6 +117,27 @@ def test_an_error_leads_to_no_frame_of_urllib(serve: Serve) -> None:
     assert not [f for f in traceback.extract_tb(error.__traceback__) if "urllib" in f.filename]
 
 
+class JobTimeLimit(BaseException):
+    """What a job runner raises in the middle of a call."""
+
+
+@pytest.mark.parametrize("kind", [KeyboardInterrupt, JobTimeLimit, RuntimeError])
+def test_a_call_that_is_interrupted_shows_no_key(monkeypatch: pytest.MonkeyPatch, kind: type[BaseException]) -> None:
+    def interrupt(*_: object) -> None:
+        try:
+            raise OSError
+        except OSError:
+            raise kind("stop") from None
+
+    monkeypatch.setattr("beepyio._http._HTTPConnection._open_socket", interrupt)
+    with pytest.raises(kind, match="stop") as caught:
+        Beepy(KEY, base_url="http://127.0.0.1:1").key.get()
+    reports = [caught.value, caught.value.__context__]
+    frames = [f for error in reports if error for f, _ in traceback.walk_tb(error.__traceback__)]
+    assert len(frames) > 2
+    assert not [f for f in frames if KEY in repr(f.f_locals)]
+
+
 def test_the_key_is_in_no_error(serve: Serve) -> None:
     def echo(connection: socket.socket, request: bytes) -> None:
         connection.sendall(b"HTTP/1.1 " + request.replace(b"\r\n", b" ") + b"\r\n\r\n")

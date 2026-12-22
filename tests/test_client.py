@@ -2,12 +2,15 @@
 # Copyright (c) 2026 Joystery Ltd
 """The client's options, and what never shows."""
 
+import enum
 import math
+import traceback
 from typing import Any
 
 import pytest
 
 from beepyio import Beepy, BeepyConfigError, BeepyError
+from tests.conftest import Serve, http, in_turn
 
 KEY = "bpy_test_example"
 
@@ -70,6 +73,81 @@ def test_the_printed_client_holds_no_key() -> None:
     shown = [repr(client), str(client), f"{client}"]
     shown += [repr(part) for part in vars(client).values()]
     assert not [text for text in shown if KEY in text]
+
+
+def variables_of(error: BaseException) -> str:
+    """What a crash report shows that lists the variables of each frame of ours."""
+    frames = [f for f, _ in traceback.walk_tb(error.__traceback__) if "beepyio" in f.f_code.co_filename]
+    assert frames
+    return "\n".join(f"{name} = {value!r}" for frame in frames for name, value in frame.f_locals.items())
+
+
+WRONG = [
+    {"base_url": "http://api.example.invalid"},
+    {"timeout": 0},
+    {"max_tries": "3"},
+    {"user_agent": ""},
+]
+
+
+@pytest.mark.parametrize("option", WRONG)
+def test_a_wrong_option_shows_no_key_in_a_crash_report(option: dict[str, Any]) -> None:
+    with pytest.raises(BeepyConfigError) as caught:
+        Beepy(KEY, **option)
+    assert KEY not in variables_of(caught.value)
+
+
+@pytest.mark.parametrize("url", ["", "http://api.example.invalid"])
+def test_from_env_shows_no_key_in_a_crash_report(monkeypatch: pytest.MonkeyPatch, url: str) -> None:
+    monkeypatch.setenv("BEEPY_API_KEY", KEY if url else f"{KEY} x")
+    monkeypatch.setenv("BEEPY_API_URL", url)
+    with pytest.raises(BeepyConfigError) as caught:
+        Beepy.from_env()
+    assert KEY not in variables_of(caught.value)
+
+
+@pytest.mark.parametrize("api_key", [f"{KEY} x", f"{KEY}\u00e9", KEY.encode()])
+def test_a_bad_key_is_in_no_variable_of_a_crash_report(api_key: Any) -> None:
+    with pytest.raises(BeepyConfigError) as caught:
+        Beepy(api_key)
+    assert KEY not in variables_of(caught.value)
+
+
+@pytest.mark.parametrize("base_url", [KEY, f"https://name:{KEY}@api.example.invalid"])
+def test_a_refused_address_is_in_no_variable_of_a_crash_report(base_url: str) -> None:
+    with pytest.raises(BeepyConfigError) as caught:
+        Beepy("other", base_url=base_url)
+    assert KEY not in variables_of(caught.value)
+
+
+def test_certificates_that_cannot_be_loaded_show_no_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    def fail() -> None:
+        raise OSError("no certificates")
+
+    monkeypatch.setattr("beepyio._http._tls_context", fail)
+    with pytest.raises(OSError, match="no certificates") as caught:
+        Beepy(KEY)
+    assert KEY not in variables_of(caught.value)
+
+
+class Word(str, enum.Enum):  # noqa: UP042  the older way, which prints as its Python name
+    OPEN = "open"
+    GET = "GET"
+
+
+class Number(int, enum.Enum):
+    TWO = 2
+
+
+def test_an_enum_is_sent_as_its_value(serve: Serve) -> None:
+    seen, handler = in_turn(http(200, {"id": "p1", "data": []}))
+    client = Beepy(KEY, base_url=serve(handler), user_agent=Word.OPEN)
+    client.posts.list(status=Word.OPEN, tag=[Word.OPEN], limit=Number.TWO)
+    client.request(Word.GET, "/v1/posts", idempotency_key=Word.OPEN)
+    assert seen[0].startswith(b"GET /v1/posts?status=open&tag=open&limit=2 HTTP/1.1\r\n")
+    assert b"\r\nUser-Agent: open beepy-sdk-python/" in seen[0]
+    assert seen[1].startswith(b"GET /v1/posts HTTP/1.1\r\n")
+    assert b"\r\nIdempotency-Key: open\r\n" in seen[1]
 
 
 def test_from_env(monkeypatch: pytest.MonkeyPatch) -> None:

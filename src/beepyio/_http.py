@@ -217,31 +217,52 @@ def _answer_of(response: HTTPResponse) -> Answer:
     return Answer(response.status, response.headers, body if is_readable else b"", is_readable=is_readable)
 
 
+class ApiKey:
+    """The API key. A crash report may list the variables of every frame, so none of them holds the text of the key."""
+
+    def __init__(self, text: object) -> None:
+        self._text = text.strip() if isinstance(text, str) else ""
+
+    def check(self) -> None:
+        """Refuses a text that can be no key, without quoting it."""
+        if not self._text:
+            raise BeepyConfigError("api_key must be a text that is not empty")
+        if re.search("[^!-~]", self._text):
+            raise BeepyConfigError("api_key holds a character that an API key never has, such as a space")
+
+    def authorization(self) -> str:
+        """The value of the header."""
+        return f"Bearer {self._text}"
+
+
 class Transport:
-    """Sends requests to one host. It keeps no connection and no cookie, so threads may share it.
+    """Sends requests to one host. It keeps no connection and no cookie, so threads may share it."""
 
-    The key is added here, straight into the request: a crash report that lists the variables of each frame has no key.
-    """
-
-    def __init__(self, origin: str, api_key: str, *, proxies: bool) -> None:
+    def __init__(self, origin: str, api_key: ApiKey, *, proxies: bool) -> None:
         self._origin = origin
         self._api_key = api_key
         self._opener = _opener(proxies=proxies)
 
     def exchange(self, method: str, url: str, headers: Mapping[str, str], body: bytes | None, timeout: float) -> Answer:
         """One request and its answer, or a `BeepyNetworkError`."""
+        interruption: BaseException | None = None
         try:
             request = urllib.request.Request(url, data=body, method=method)  # noqa: S310  the client checked the scheme
             for name, value in headers.items():
                 request.add_unredirected_header(name, value)
-            request.add_unredirected_header("Authorization", f"Bearer {self._api_key}")
+            request.add_unredirected_header("Authorization", self._api_key.authorization())
             with self._opener.open(request, timeout=timeout) as response:
                 if not 300 <= response.status < 400:
                     return _answer_of(response)
             reason = "redirect"
         except (OSError, HTTPException, ValueError) as error:  # the last one for a length that is no number
             reason = _reason_of(error)
+        except BaseException as error:  # Ctrl+C, or the time limit of a job
+            interruption = error.with_traceback(None)
+            interruption.__context__ = None
         # Raised out here so that the error does not lead back to frames of urllib that hold the key.
+        if interruption is not None:
+            raise interruption
         raise BeepyNetworkError(self._origin, reason)
 
 
@@ -251,7 +272,7 @@ class Http:
     def __init__(
         self,
         *,
-        api_key: str,
+        api_key: ApiKey,
         base_url: str,
         origin: str,
         proxies: bool,
@@ -351,8 +372,8 @@ def json_of(answer: Answer) -> Any:
 
 
 def headers_of(answer: Answer) -> dict[str, str]:
-    """The headers by name. One that came more than once is one text, with commas."""
-    return {name: ", ".join(answer.headers.get_all(name, [])) for name in answer.headers}
+    """The headers by their names in small letters. One that came more than once is one text, with commas."""
+    return {name.lower(): ", ".join(answer.headers.get_all(name, [])) for name in answer.headers}
 
 
 def is_replayed(answer: Answer, idempotency_key: str | None) -> bool:
@@ -365,13 +386,18 @@ def is_replayed(answer: Answer, idempotency_key: str | None) -> bool:
     return str(answer.headers.get("Idempotent-Replayed", "")).strip().lower() == "true"
 
 
+def plain(text: str) -> str:
+    """The text itself, also of an enum member, which `str()` turns into its Python name."""
+    return str.__str__(text)
+
+
 def header_text(name: str, value: object) -> str:
     """`value`, when a header can carry it; the error does not quote it."""
     if not isinstance(value, str) or not value.strip():
         raise BeepyConfigError(f"{name} must be a text that is not empty")
     if re.search(r"[^\t\x20-\x7e\xa0-\xff]", value):
         raise BeepyConfigError(f"{name} holds a character that a header cannot carry")
-    return value
+    return plain(value)
 
 
 def seconds(name: str, value: object) -> float:
@@ -425,7 +451,12 @@ def _pairs(query: Mapping[str, object]) -> list[tuple[str, str]]:
 def _query_text(name: str, value: object) -> str:
     if isinstance(value, bool):
         return "true" if value else "false"
-    text = str(value) if isinstance(value, (str, int, float)) else None
+    if isinstance(value, str):
+        text = plain(value)
+    elif isinstance(value, (int, float)):
+        text = str(int(value) if isinstance(value, int) else float(value))
+    else:
+        text = None
     if text is None or re.search("[\ud800-\udfff]", text):
         raise BeepyConfigError(f"{name} must be a text, a number, True or False, or a list of these")
     return text

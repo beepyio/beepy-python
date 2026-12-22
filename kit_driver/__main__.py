@@ -76,8 +76,7 @@ def _written(value: object) -> Any:
     if isinstance(value, dict):
         return {name: _written(item) for name, item in value.items()}
     if isinstance(value, RawResponse):
-        headers = {name.lower(): text for name, text in value.headers.items()}
-        return {"status": value.status, "headers": headers, "json": value.json}
+        return {"status": value.status, "headers": value.headers, "json": value.json}
     if not dataclasses.is_dataclass(value):
         return value
     fields = {
