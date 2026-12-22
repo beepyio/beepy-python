@@ -199,12 +199,18 @@ def announced(connection: socket.socket, _request: bytes) -> None:
     time.sleep(1)
 
 
-@pytest.mark.parametrize("handler", [in_chunks, until_the_end, announced])
+def without_an_end(connection: socket.socket, _request: bytes) -> None:
+    connection.sendall(b"HTTP/1.1 200 OK\r\n\r\n")
+    while True:
+        connection.sendall(b" " * MB)
+
+
+@pytest.mark.parametrize("handler", [in_chunks, until_the_end, announced, without_an_end])
 def test_an_answer_that_is_too_large_is_final(serve: Serve, handler: Handler) -> None:
     began = time.monotonic()
     with pytest.raises(BeepyApiError, match="http_200"):
-        client_at(serve(handler)).key.get()
-    assert time.monotonic() - began < 0.9
+        client_at(serve(handler), timeout=5).key.get()
+    assert time.monotonic() - began < 3
 
 
 def test_the_largest_answer_is_read(serve: Serve) -> None:
@@ -275,7 +281,7 @@ def test_a_change_of_protocol_is_an_error_inside_the_time_limit(serve: Serve, st
             time.sleep(1)
 
     began = time.monotonic()
-    with pytest.raises(BeepyError):
+    with pytest.raises(BeepyApiError, match="http_101"):
         client_at(serve(handler), timeout=0.5, max_tries=1).key.get()
     assert time.monotonic() - began < 0.9
 

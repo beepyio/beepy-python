@@ -121,15 +121,15 @@ class JobTimeLimit(BaseException):
     """What a job runner raises in the middle of a call."""
 
 
+@pytest.mark.parametrize("during", ["_open_socket", "close"])  # the second one while another error is handled
 @pytest.mark.parametrize("kind", [KeyboardInterrupt, JobTimeLimit, RuntimeError])
-def test_a_call_that_is_interrupted_shows_no_key(monkeypatch: pytest.MonkeyPatch, kind: type[BaseException]) -> None:
+def test_a_call_that_is_interrupted_shows_no_key(
+    monkeypatch: pytest.MonkeyPatch, kind: type[BaseException], during: str
+) -> None:
     def interrupt(*_: object) -> None:
-        try:
-            raise OSError
-        except OSError:
-            raise kind("stop") from None
+        raise kind("stop")
 
-    monkeypatch.setattr("beepyio._http._HTTPConnection._open_socket", interrupt)
+    monkeypatch.setattr(f"beepyio._http._HTTPConnection.{during}", interrupt)
     with pytest.raises(kind, match="stop") as caught:
         Beepy(KEY, base_url="http://127.0.0.1:1").key.get()
     reports = [caught.value, caught.value.__context__]
