@@ -104,7 +104,7 @@ beepy.runs.end(run.id, result="succeeded")
 
 ## Check a webhook signature
 
-Beepy signs every webhook event. Check the raw body before you parse it.
+Beepy signs every webhook event. Check the raw body before you parse it. An event can arrive more than once: skip a `webhook-id` you have already handled.
 
 ```python
 event = Webhook(os.environ["BEEPY_WEBHOOK_SECRET"]).verify(raw_body, headers)  # raises BeepyWebhookError
@@ -120,7 +120,7 @@ from beepyio import BeepyApiError
 try:
     beepy.posts.create(title="Deploy finished")
 except BeepyApiError as error:
-    if error.code == "validation_failed":
+    if error.code == "validation_failed" and error.problem:
         print(error.problem.errors)
     else:
         raise

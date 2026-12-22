@@ -155,12 +155,7 @@ def test_errors_and_retries(monkeypatch: pytest.MonkeyPatch, capsys: pytest.Capt
         run(monkeypatch, "Errors and retries", answered({"status": 403, "problem": problem}))
 
 
-MAY_BE_NONE = pytest.mark.xfail(strict=True, reason="the block reads problem.errors, and problem may be None")
-
-
-@pytest.mark.parametrize(
-    "part", [pytest.param(p, marks=[MAY_BE_NONE] if p == "Errors and retries" else []) for p in BLOCKS]
-)
+@pytest.mark.parametrize("part", BLOCKS)
 def test_mypy_accepts_the_block(tmp_path: Path, part: str) -> None:
     script = tmp_path / "readme.py"
     given = "raw_body: bytes = b''\nheaders: dict[str, str] = {}\n"
