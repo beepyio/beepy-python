@@ -33,7 +33,7 @@ Source = "https://github.com/beepyio/beepy-python"
 Issues = "https://github.com/beepyio/beepy-python/issues"
 
 [dependency-groups]
-dev = ["build", "mypy", "pip-audit", "pytest", "ruff", "twine"]
+dev = ["build", "hatchling", "mypy", "pip-audit", "pytest", "ruff", "twine"]
 
 [tool.hatch.version]
 path = "src/beepyio/_version.py"

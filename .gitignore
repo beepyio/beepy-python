@@ -14,3 +14,4 @@ htmlcov/
 !.env.example
 *.log
 .DS_Store
+.kit/

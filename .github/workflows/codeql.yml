@@ -1,0 +1,40 @@
+name: CodeQL
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  analyze:
+    name: Analyze
+    # Code scanning is free for public repositories; the job is skipped while the repository is private.
+    if: ${{ !github.event.repository.private }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: The languages in this repository
+        id: languages
+        run: |
+          list=actions
+          if [ -f pyproject.toml ]; then list="$list,python"; fi
+          if [ -f go.mod ]; then list="$list,go"; fi
+          if [ -f Cargo.toml ]; then list="$list,rust"; fi
+          # CodeQL has no PHP: there it reads the workflow files only.
+          echo "list=$list" >> "$GITHUB_OUTPUT"
+      - uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with:
+          languages: ${{ steps.languages.outputs.list }}
+          queries: security-extended
+      - uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
