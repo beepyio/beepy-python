@@ -24,11 +24,11 @@ class Webhook:
     def __init__(self, secret: str, tolerance: float = 300) -> None:
         """Makes a check with the signing secret of the endpoint, with or without `whsec_` in front.
 
-        `tolerance` is how many seconds the time of an event may be from the clock of this computer, earlier or later.
-        It keeps out an event that somebody caught and sends again. A secret that is empty or not base64 is a
-        `BeepyWebhookError`.
+        White space around the secret is cut off; one that is empty or not base64 is a `BeepyWebhookError`. `tolerance`
+        is how many seconds the time of an event may be from the clock of this computer, earlier or later. It keeps out
+        an event that somebody caught and sends again.
         """
-        self._secret = _decoded(secret.removeprefix("whsec_") if isinstance(secret, str) else "")
+        self._secret = _decoded(secret.strip().removeprefix("whsec_") if isinstance(secret, str) else "")
         if not self._secret:
             raise BeepyWebhookError("bad_secret")
         self._tolerance = seconds("tolerance", tolerance)
@@ -89,11 +89,18 @@ def _checked_payload(payload: object) -> bytes | None:
 
 
 def _checked_headers(headers: object) -> dict[str, str]:
-    """The headers by their names in small letters. Web frameworks have mappings of their own, so any will do."""
+    """The headers by their names in small letters. Web frameworks have mappings of their own, so any will do.
+
+    The first of a header that was sent twice counts. One that is no text reads as empty.
+    """
     items = getattr(headers, "items", None)
     if not callable(items):
         raise BeepyConfigError("headers must be a mapping of header names to their values")
-    return {name.lower(): value for name, value in items() if isinstance(name, str) and isinstance(value, str)}
+    found: dict[str, str] = {}
+    for name, value in items():
+        if isinstance(name, str):
+            found.setdefault(name.lower(), value if isinstance(value, str) else "")
+    return found
 
 
 def _event(event_id: str, body: bytes) -> WebhookEvent:

@@ -45,11 +45,20 @@ def reason_of(call: Callable[[], object]) -> str:
     return caught.value.reason
 
 
-@pytest.mark.parametrize("secret", [None, b"whsec_YQ==", "", "whsec_", "whsec_whsec_YQ==", f"{SECRET}\n", "whsec_é", 7])
+@pytest.mark.parametrize(
+    "secret", [None, b"whsec_YQ==", "", "whsec_", "whsec_whsec_YQ==", " \n", "whsec_ \n", "whsec_é", 7]
+)
 def test_a_bad_secret_is_refused_without_being_quoted(secret: Any) -> None:
     with pytest.raises(BeepyWebhookError) as caught:
         Webhook(secret)
     assert str(caught.value) == "the webhook check failed: bad_secret"
+
+
+@pytest.mark.parametrize("secret", [f"{SECRET}\n", f" \t{SECRET}\r\n", f" {SECRET.removeprefix('whsec_')} "])
+def test_white_space_around_the_secret_is_cut_off(secret: str) -> None:
+    webhook = Webhook(secret)
+    webhook._now = lambda: NOW
+    assert webhook.verify(BODY, headers()).id == "msg_example"
 
 
 @pytest.mark.parametrize("tolerance", [0, -1, math.nan, math.inf, 10**400, "300", None, True])
@@ -60,7 +69,7 @@ def test_no_tolerance_switches_the_time_check_off(tolerance: Any) -> None:
 
 def test_the_tolerance_is_the_one_given() -> None:
     assert at(NOW + 10, tolerance=10).verify(BODY, headers()).id == "msg_example"
-    assert reason_of(lambda: at(NOW + 10.5, tolerance=10).verify(BODY, headers())) == "timestamp_out_of_tolerance"
+    assert reason_of(lambda: at(NOW + 10.4, tolerance=10).verify(BODY, headers())) == "timestamp_out_of_tolerance"
 
 
 def test_the_clock_is_the_one_of_this_computer() -> None:
@@ -97,6 +106,18 @@ def test_the_mapping_of_a_framework_will_do() -> None:
 @pytest.mark.parametrize("value", [b"msg_example", ["msg_example"], None])
 def test_a_header_that_is_no_text_is_missing(value: Any) -> None:
     assert reason_of(lambda: at(NOW).verify(BODY, headers(BODY, {"webhook-id": value}))) == "missing_header"
+
+
+@pytest.mark.parametrize("name", ["webhook-id", "webhook-timestamp", "webhook-signature"])
+def test_the_first_of_a_double_header_counts(name: str) -> None:
+    good = headers()
+    message = Message()
+    for header, value in [*good.items(), (name.title(), "7")]:
+        message[header] = value
+    assert at(NOW).verify(BODY, message).id == "msg_example"  # type: ignore[arg-type]
+    for first in ("7", ""):
+        with pytest.raises(BeepyWebhookError):
+            at(NOW).verify(BODY, {name.title(): first} | good)
 
 
 @pytest.mark.parametrize("timestamp", ["١٧٩٦٢٧١٧٦٠", f" {NOW}", f"{NOW}\n", f"-{NOW}", "1_796_271_760"])
