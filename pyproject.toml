@@ -1,0 +1,68 @@
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[project]
+name = "beepyio"
+description = "Get a ping on your phone when your Python code needs you: the Beepy SDK for Python."
+readme = "README.md"
+requires-python = ">=3.11"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "Joystery Ltd" }]
+dynamic = ["version"]
+dependencies = []
+classifiers = [
+  "Intended Audience :: Developers",
+  "Operating System :: OS Independent",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Programming Language :: Python :: 3.14",
+  "Programming Language :: Python :: 3.15",
+  "Typing :: Typed",
+]
+
+[project.optional-dependencies]
+certifi = ["certifi"]
+
+[project.urls]
+Documentation = "https://docs.beepy.io/sdks/python"
+Source = "https://github.com/beepyio/beepy-python"
+Issues = "https://github.com/beepyio/beepy-python/issues"
+
+[dependency-groups]
+dev = ["build", "mypy", "pip-audit", "pytest", "ruff", "twine"]
+
+[tool.hatch.version]
+path = "src/beepyio/_version.py"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/beepyio"]
+
+[tool.hatch.build.targets.sdist]
+include = ["src/beepyio", "README.md", "LICENSE"]
+
+[tool.ruff]
+line-length = 120
+src = ["src", "."]
+extend-exclude = ["*.md"]  # the code blocks of the README are written by hand
+
+[tool.ruff.lint]
+select = ["A", "ARG", "B", "C4", "C90", "D1", "E", "ERA", "F", "I", "N", "PGH", "PT", "RET", "RUF", "S", "SIM", "T20", "TRY004", "UP", "W"]
+ignore = ["D105", "D107"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["D1", "S101", "S105", "S106"]
+
+[tool.mypy]
+strict = true
+python_version = "3.11"
+files = ["src", "tests", "kit_driver"]
+warn_unreachable = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q --strict-markers --strict-config"
+filterwarnings = ["error"]

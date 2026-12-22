@@ -1,0 +1,54 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Joystery Ltd
+"""What a call can fail with."""
+
+from beepyio._models import Problem
+
+
+class BeepyError(Exception):
+    """The base of every error this package raises."""
+
+
+class BeepyConfigError(BeepyError, ValueError):
+    """A bad option or argument. It is raised before any request is sent."""
+
+
+class BeepyNetworkError(BeepyError):
+    """No answer came from the API: a time-out, a dropped connection, a refused certificate, a redirect."""
+
+    def __init__(self, url: str, reason: str) -> None:
+        super().__init__(url, reason)
+        self.url = url
+        """The scheme and host of the API address."""
+        self.reason = reason
+        """`timeout`, `redirect`, or the short code or message of the platform."""
+
+    def __str__(self) -> str:
+        return f"no answer from {self.url}: {self.reason}"
+
+
+class BeepyApiError(BeepyError):
+    """The API answered with an error. Tell errors apart by `code`."""
+
+    def __init__(
+        self,
+        status: int,
+        code: str,
+        problem: Problem | None = None,
+        request_id: str | None = None,
+        retry_after_s: int | None = None,
+    ) -> None:
+        super().__init__(status, code, problem, request_id, retry_after_s)
+        self.status = status
+        """The HTTP status."""
+        self.code = code
+        """The code of the problem, or `http_<status>` when the answer had none."""
+        self.problem = problem
+        """Everything the API said about the error."""
+        self.request_id = request_id
+        """Names this request when you contact support."""
+        self.retry_after_s = retry_after_s
+        """The seconds the API asks you to wait before another try."""
+
+    def __str__(self) -> str:
+        return self.code
