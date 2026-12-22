@@ -305,6 +305,9 @@ class WaitResult:
         """True only when the wait ended with an answer, and the answer to `question` is `option` and nothing else."""
         return self.end == "answered" and self.ask.approved(question, option)
 
+    def __bool__(self) -> bool:
+        raise TypeError("a WaitResult is always there, also after a Deny: write result.approved()")
+
 
 @dataclass(frozen=True, kw_only=True)
 class Run:

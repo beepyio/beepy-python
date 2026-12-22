@@ -116,6 +116,14 @@ def test_approved_without_brackets_raises(thing: Ask | WaitResult) -> None:
             use(thing.approved)
 
 
+def test_a_wait_result_is_no_yes_or_no() -> None:
+    result = WaitResult(ask=APPROVED, end="answered")
+    for use in (bool, lambda result: result and "deploy", lambda result: not result):
+        with pytest.raises(TypeError, match=r"write result\.approved\(\)"):
+            use(result)
+    assert APPROVED, "an ask can be None in a webhook event, so `if event.ask:` works"
+
+
 @pytest.mark.parametrize("thing", [APPROVED, WaitResult(ask=APPROVED, end="answered")])
 def test_approved_is_a_method_like_any_other(thing: Ask | WaitResult) -> None:
     assert thing.approved() is True
