@@ -359,16 +359,18 @@ CALLS: dict[str, Call] = {
 
 @pytest.mark.parametrize("name", CALLS)
 def test_a_cancelled_call_ends_at_once_and_is_not_tried_again(serve: Serve, name: str) -> None:
-    silent, heard = Silent(), []
+    silent, heard, faults = Silent(), [], []
     beepy = AsyncBeepy(KEY, base_url=serve(silent), on_retry=lambda *given: heard.append(given))
 
     async def main() -> None:
+        asyncio.get_running_loop().set_exception_handler(lambda _loop, fault: faults.append(fault))
         assert await cancelled(CALLS[name](beepy), lambda: silent.has_request.wait(5)) < 0.2
         assert await asyncio.to_thread(silent.is_left.wait, 1), "the connection is still open"
         assert await asyncio.to_thread(all_threads_end, 1)
+        await asyncio.sleep(0.01)  # what the thread has left for the event loop is done now
 
     asyncio.run(main())
-    assert (len(silent.requests), heard) == (1, [])
+    assert (len(silent.requests), heard, faults) == (1, [], [])
 
 
 def test_a_time_limit_of_python_is_no_error_of_ours(serve: Serve) -> None:
