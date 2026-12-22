@@ -92,7 +92,7 @@ if result.approved():
 
 `approved()` is true only for **Approve**. Deny, no answer, an expired or canceled ask: all false. An answer by a stand-in and the answer to a test key count too; `answered_as` and `source` in `result.ask.answer` tell them apart.
 
-The SDK is synchronous: in `async` code, call it with `asyncio.to_thread(…)`; a wait that is canceled there goes on in its thread until its own limit. Wait for an answer in a job (Celery, a script), not inside a web request.
+Wait for an answer in a job or a script, not inside a web request.
 
 ## Report a run
 

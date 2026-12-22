@@ -21,10 +21,7 @@ _USER_AGENT = f"beepy-sdk-python/{__version__} python/{sys.version_info.major}.{
 
 
 class Beepy:
-    """The Beepy API with one key. It keeps no connection open, and threads may share it.
-
-    Every call blocks until its answer is there. In `async` code, call it with `asyncio.to_thread`.
-    """
+    """The Beepy API with one key. It keeps no connection open, and threads may share it."""
 
     def __init__(
         self,
