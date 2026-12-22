@@ -8,11 +8,42 @@ value that is new since this release is kept.
 
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, fields
-from functools import cache
+from functools import cache, update_wrapper
 from types import NoneType, UnionType
 from typing import Any, Generic, TypeVar, get_args, get_origin
 
 T = TypeVar("T")
+F = TypeVar("F", bound=Callable[..., Any])
+
+
+class _Bound:
+    """A method of an object, which can be called and nothing else."""
+
+    def __init__(self, method: Callable[..., Any]) -> None:
+        self._method = method
+        update_wrapper(self, method)
+
+    def __call__(self, *args: Any, **options: Any) -> Any:
+        return self._method(*args, **options)
+
+    def __bool__(self) -> bool:
+        name = self._method.__name__
+        raise TypeError(f"{name} is a method, which is always true: write {name}() with the brackets")
+
+
+class _OnlyCalled:
+    """Gives the method of an object as a `_Bound`, and the plain function to who asks the class."""
+
+    def __init__(self, function: Callable[..., Any]) -> None:
+        self._function = function
+
+    def __get__(self, owner: object, kind: type | None = None) -> Callable[..., Any]:
+        return self._function if owner is None else _Bound(self._function.__get__(owner))
+
+
+def _only_called(function: F) -> F:
+    """Makes a method that raises when it is used as a yes or no, so that `if result.approved:` lets nothing pass."""
+    return _OnlyCalled(function)  # type: ignore[return-value]  # a type checker sees the method as it is written
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -245,6 +276,7 @@ class Ask:
     replayed: bool = False
     """True when this is the stored answer of an earlier call with the same idempotency key."""
 
+    @_only_called
     def approved(self, question: str = "confirm", option: str = "approve") -> bool:
         """True only when the ask is answered, and the answer to `question` is `option` and nothing else.
 
@@ -268,6 +300,7 @@ class WaitResult:
     replayed: bool = False
     """True when the ask was there already: it was created by an earlier call with the same idempotency key."""
 
+    @_only_called
     def approved(self, question: str = "confirm", option: str = "approve") -> bool:
         """True only when the wait ended with an answer, and the answer to `question` is `option` and nothing else."""
         return self.end == "answered" and self.ask.approved(question, option)

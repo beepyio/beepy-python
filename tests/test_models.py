@@ -4,6 +4,7 @@
 
 import copy
 import dataclasses
+import inspect
 import pickle
 from typing import Any
 
@@ -20,6 +21,7 @@ from beepyio import (
     Problem,
     Run,
     Sender,
+    WaitResult,
 )
 from beepyio._models import WrongTypeError, read, read_page
 
@@ -101,3 +103,25 @@ def test_errors_survive_a_copy_to_another_process(error: Exception) -> None:
     for other in (copy.copy(error), pickle.loads(pickle.dumps(error))):  # noqa: S301
         assert vars(other) == vars(error)
         assert str(other) == str(error)
+
+
+ANSWER = {"answers": {"confirm": {"options": ["approve"]}}}
+APPROVED = read(Ask, {"status": "answered", "answer": ANSWER})
+
+
+@pytest.mark.parametrize("thing", [APPROVED, WaitResult(ask=APPROVED, end="answered")])
+def test_approved_without_brackets_raises(thing: Ask | WaitResult) -> None:
+    for use in (bool, lambda method: method and "deploy", lambda method: not method):
+        with pytest.raises(TypeError, match=r"write approved\(\)"):
+            use(thing.approved)
+
+
+@pytest.mark.parametrize("thing", [APPROVED, WaitResult(ask=APPROVED, end="answered")])
+def test_approved_is_a_method_like_any_other(thing: Ask | WaitResult) -> None:
+    assert thing.approved() is True
+    assert thing.approved("confirm", option="deny") is False
+    assert Ask.approved(APPROVED) is True
+    assert callable(thing.approved)
+    assert inspect.signature(thing.approved).parameters.keys() == {"question", "option"}
+    assert thing.approved.__doc__ == type(thing).approved.__doc__
+    assert pickle.loads(pickle.dumps(thing)) == copy.deepcopy(thing) == thing  # noqa: S301
