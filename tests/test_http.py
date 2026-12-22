@@ -1,0 +1,145 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Joystery Ltd
+"""What `urllib` does not do by itself: refuse a redirect, and hold one time limit over a whole call."""
+
+import socket
+import ssl
+import time
+import traceback
+from functools import partial
+from typing import Any
+
+import pytest
+
+from beepyio import Beepy, BeepyApiError, BeepyError, BeepyNetworkError
+from beepyio._http import _tls_context
+from tests.conftest import Serve
+
+KEY = "bpy_test_example"
+OK = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}"
+
+
+def send(answer: bytes, connection: socket.socket, _request: bytes) -> None:
+    connection.sendall(answer)
+
+
+def reason_of(base_url: str, timeout: float = 5) -> str:
+    with pytest.raises(BeepyNetworkError) as caught:
+        Beepy(KEY, base_url=base_url, timeout=timeout, max_tries=1).key.get()
+    return caught.value.reason
+
+
+def test_a_redirect_is_refused_and_the_key_goes_nowhere(serve: Serve) -> None:
+    seen: list[bytes] = []
+
+    def target(connection: socket.socket, request: bytes) -> None:
+        seen.append(request)
+        connection.sendall(OK)
+
+    location = serve(target)
+    for status in (301, 302, 303, 307, 308):
+        answer = f"HTTP/1.1 {status} Moved\r\nLocation: {location}\r\nContent-Length: 0\r\n\r\n".encode()
+        assert reason_of(serve(partial(send, answer))) == "redirect"
+    assert seen == []
+
+
+@pytest.mark.parametrize("start", [b"HTTP/1.1 200 OK\r\nX-Slow: ", b"HTTP/1.1 200 OK\r\nContent-Length: 99\r\n\r\n"])
+def test_an_answer_that_drips_in_ends_at_the_time_limit(serve: Serve, start: bytes) -> None:
+    def drip(connection: socket.socket, _: bytes) -> None:
+        connection.sendall(start)
+        for _turn in range(40):
+            time.sleep(0.05)
+            connection.sendall(b"a")
+
+    base_url = serve(drip)
+    began = time.monotonic()
+    assert reason_of(base_url, timeout=0.3) == "timeout"
+    assert 0.25 < time.monotonic() - began < 1
+
+
+def test_a_request_nobody_reads_ends_at_the_time_limit(serve: Serve) -> None:
+    base_url = serve(lambda _connection, _request: time.sleep(2))
+    began = time.monotonic()
+    with pytest.raises(BeepyNetworkError) as caught:
+        Beepy(KEY, base_url=base_url, timeout=0.3, max_tries=1).posts.create(title="Large", body="a" * 20_000_000)
+    assert caught.value.reason == "timeout"
+    assert time.monotonic() - began < 1
+
+
+def test_a_silent_tls_handshake_ends_at_the_time_limit(serve: Serve) -> None:
+    base_url = serve(lambda _connection, _request: time.sleep(2)).replace("http:", "https:")
+    began = time.monotonic()
+    assert reason_of(base_url, timeout=0.3) == "timeout"
+    assert time.monotonic() - began < 1
+
+
+def test_a_silent_address_leaves_time_for_the_next_one(serve: Serve, monkeypatch: pytest.MonkeyPatch) -> None:
+    port = int(serve(lambda connection, _: connection.sendall(OK)).rpartition(":")[2])
+    silent = 1
+
+    class Socket(socket.socket):
+        def connect(self, address: Any) -> None:
+            if address[1] == silent:
+                time.sleep(self.gettimeout() or 0)
+                raise TimeoutError
+            super().connect(address)
+
+    def addresses(*_: object, **__: object) -> list[Any]:
+        return [(socket.AF_INET, socket.SOCK_STREAM, 0, "", ("127.0.0.1", p)) for p in (silent, port)]
+
+    monkeypatch.setattr(socket, "getaddrinfo", addresses)
+    monkeypatch.setattr(socket, "socket", Socket)
+    assert Beepy(KEY, base_url="http://localhost", timeout=0.6, max_tries=1).key.get().id == ""
+
+
+def test_a_lost_answer_is_a_network_error(serve: Serve) -> None:
+    half = b"HTTP/1.1 200 OK\r\nContent-Length: 20\r\n\r\n{"
+    assert reason_of(serve(lambda _connection, _request: None)) in ("RemoteDisconnected", "ECONNRESET")
+    assert reason_of(serve(lambda connection, _: connection.sendall(half))) == "IncompleteRead"
+    assert reason_of(serve(lambda connection, _: connection.sendall(b"no http\r\n\r\n"))) == "BadStatusLine"
+    with socket.create_server(("127.0.0.1", 0)) as closed:
+        port = closed.getsockname()[1]
+    assert reason_of(f"http://127.0.0.1:{port}") == "ECONNREFUSED"
+
+
+def test_certificates_are_checked() -> None:
+    context = _tls_context()
+    assert context.verify_mode is ssl.CERT_REQUIRED
+    assert context.check_hostname
+
+
+def test_an_error_leads_to_no_frame_of_urllib(serve: Serve) -> None:
+    with pytest.raises(BeepyNetworkError) as caught:
+        Beepy(KEY, base_url=serve(lambda _connection, _request: None), max_tries=1).key.get()
+    error = caught.value
+    assert error.__cause__ is None
+    assert error.__context__ is None
+    assert not [f for f in traceback.extract_tb(error.__traceback__) if "urllib" in f.filename]
+
+
+def test_the_key_is_in_no_error(serve: Serve) -> None:
+    def echo(connection: socket.socket, request: bytes) -> None:
+        connection.sendall(b"HTTP/1.1 " + request.replace(b"\r\n", b" ") + b"\r\n\r\n")
+
+    with pytest.raises(BeepyNetworkError) as caught:
+        Beepy(KEY, base_url=serve(echo), max_tries=1).key.get()
+    assert KEY not in f"{caught.value} {caught.value!r} {vars(caught.value)}"
+
+
+@pytest.mark.parametrize("answer", [b"", b"HTTP/1.1 422 No\r\nContent-Length: 0\r\n\r\n", OK.replace(b"{}", b"[]")])
+def test_the_key_is_in_no_variable_of_a_crash_report(serve: Serve, answer: bytes) -> None:
+    client = Beepy(KEY, base_url=serve(partial(send, answer)), max_tries=1)
+    with pytest.raises(BeepyError) as caught:
+        client.key.get()
+    frames = [frame for frame, _ in traceback.walk_tb(caught.value.__traceback__)]
+    assert len(frames) > 2
+    assert not [frame for frame in frames if KEY in repr(frame.f_locals)]
+
+
+@pytest.mark.parametrize(("header", "waits"), [("3", 3), ("0", 0), ("1.5", None), ("-1", None), ("9" * 5000, None)])
+def test_only_a_whole_number_is_a_retry_after(serve: Serve, header: str, waits: int | None) -> None:
+    answer = f"HTTP/1.1 503 No\r\nRetry-After: {header}\r\nContent-Length: 0\r\n\r\n".encode()
+    with pytest.raises(BeepyApiError) as caught:
+        Beepy(KEY, base_url=serve(lambda connection, _: connection.sendall(answer)), max_tries=1).key.get()
+    assert caught.value.code == "http_503"
+    assert caught.value.retry_after_s == waits
