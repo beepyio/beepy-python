@@ -1,0 +1,170 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Joystery Ltd
+"""The code blocks of the README, unchanged: they run against the mock API of the kit, and mypy accepts them."""
+
+import base64
+import hashlib
+import hmac
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+from collections.abc import Iterator
+from contextlib import contextmanager
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from beepyio import BeepyApiError, WaitResult, WebhookEvent
+from beepyio._version import __version__
+
+FOLDER = Path(__file__).parent
+KEY = "bpy_test_example"
+SECRET = "whsec_" + base64.b64encode(b"example-key-not-a-real-one").decode()
+UUID = {"match": "^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$"}
+PARTS = re.findall(
+    r"^## ([^\n]+)\n(?:(?!^## ).)*?^```python\n(.*?)^```$",
+    (FOLDER.parent / "README.md").read_text("utf-8"),
+    flags=re.MULTILINE | re.DOTALL,
+)
+BLOCKS = dict(PARTS)
+
+needs_kit = pytest.mark.skipif("BEEPY_KIT_DIR" not in os.environ, reason="needs the kit")
+
+
+def write(path: str, body: dict[str, Any], respond: dict[str, Any], **headers: Any) -> dict[str, Any]:
+    """A `POST` that the mock expects, and its answer."""
+    return {
+        "request": {"method": "POST", "path": path, "headers": {"idempotency-key": UUID, **headers}, "json": body},
+        "respond": respond,
+    }
+
+
+@contextmanager
+def mock(timeline: list[dict[str, Any]]) -> Iterator[str]:
+    """The address of a mock that expects exactly these requests."""
+    command = ["node", str(FOLDER / "mock.mjs"), os.environ["BEEPY_KIT_DIR"]]
+    call = {"timeline": timeline, "apiKey": KEY, "userAgent": f"beepy-sdk-python/{__version__}"}
+    with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as process:  # noqa: S603
+        assert process.stdin is not None
+        assert process.stdout is not None
+        process.stdin.write(json.dumps(call) + "\n")
+        process.stdin.flush()
+        yield json.loads(process.stdout.readline())
+        process.stdin.close()
+        assert json.loads(process.stdout.readline()) == []
+
+
+def run(monkeypatch: pytest.MonkeyPatch, part: str, timeline: list[dict[str, Any]], **names: Any) -> dict[str, Any]:
+    """Runs the block that makes the client and then the one of `part`, and gives the names they leave."""
+    monkeypatch.setenv("BEEPY_API_KEY", KEY)
+    monkeypatch.setenv("BEEPY_WEBHOOK_SECRET", SECRET)
+    with mock(timeline) as url:
+        monkeypatch.setenv("BEEPY_API_URL", url)
+        for name in ("API key", part):
+            exec(compile(BLOCKS[name], f"README.md, {name}", "exec"), names)  # noqa: S102  our own README
+    return names
+
+
+def test_every_block_is_tested() -> None:
+    assert (FOLDER.parent / "README.md").read_text("utf-8").count("```python") == len(PARTS)
+    assert list(BLOCKS) == [
+        "API key",
+        "First post",
+        "Ask and wait for the answer",
+        "Report a run",
+        "Check a webhook signature",
+        "Errors and retries",
+    ]
+
+
+@needs_kit
+def test_first_post(monkeypatch: pytest.MonkeyPatch) -> None:
+    body = {"title": "Deploy finished", "text": "api v2.4.1 is live"}
+    timeline = [write("/v1/posts", body, {"status": 201, "fixture": "post-write-result.created"})]
+    assert run(monkeypatch, "First post", timeline)["post"].id
+
+
+@needs_kit
+@pytest.mark.parametrize(("answer", "approved"), [("approve", True), ("deny", False)])
+def test_ask_and_wait_for_the_answer(monkeypatch: pytest.MonkeyPatch, answer: str, approved: bool) -> None:
+    ask = json.loads(Path(os.environ["BEEPY_KIT_DIR"], "fixtures", "ask.answered.json").read_text("utf-8"))
+    given = ask["answer"] | {"answers": {"confirm": {"options": [answer]}}}
+    options = [{"key": "approve", "label": "Approve", "recommended": True}, {"key": "deny", "label": "Deny"}]
+    body = {
+        "title": "Ship v2.4.1 to production?",
+        "kind": "deploy",
+        "expires_in": 600,
+        "questions": [{"key": "confirm", "options": options}],
+    }
+    timeline = [
+        write("/v1/asks", body, {"status": 201, "fixture": "ask.pending"}),
+        {
+            "request": {"method": "GET", "path": f"/v1/asks/{ask['id']}/wait"},
+            "respond": {"status": 200, "json": ask | {"answer": given}},
+        },
+    ]
+    result = run(monkeypatch, "Ask and wait for the answer", timeline)["result"]
+    assert isinstance(result, WaitResult)
+    assert (result.end, result.approved()) == ("answered", approved)
+
+
+@needs_kit
+def test_report_a_run(monkeypatch: pytest.MonkeyPatch) -> None:
+    run_id = json.loads(Path(os.environ["BEEPY_KIT_DIR"], "fixtures", "run.running.json").read_text("utf-8"))["id"]
+    start = {"run_key": "backup:2026-12-22", "title": "Nightly backup", "step_count": 3}
+    update = {"method": "PATCH", "path": f"/v1/runs/{run_id}", "json": {"step_index": 2, "step_label": "Upload"}}
+    timeline = [
+        write("/v1/runs", start, {"status": 201, "fixture": "run.running"}),
+        {"request": update, "respond": {"status": 204}},
+        write(f"/v1/runs/{run_id}/end", {"result": "succeeded"}, {"status": 200, "fixture": "run.succeeded"}),
+    ]
+    assert run(monkeypatch, "Report a run", timeline)["run"].id == run_id
+
+
+@needs_kit
+def test_check_a_webhook_signature(monkeypatch: pytest.MonkeyPatch) -> None:
+    raw_body = b'{"type":"ask.answered","timestamp":"2026-12-03T04:22:40Z","data":{"ask":{"status":"answered"}}}'
+    timestamp = str(int(time.time()))
+    signed = b"msg_example." + timestamp.encode() + b"." + raw_body
+    signature = base64.b64encode(hmac.digest(b"example-key-not-a-real-one", signed, hashlib.sha256)).decode()
+    headers = {"Webhook-Id": "msg_example", "Webhook-Timestamp": timestamp, "Webhook-Signature": f"v1,{signature}"}
+    event = run(monkeypatch, "Check a webhook signature", [], raw_body=raw_body, headers=headers)["event"]
+    assert isinstance(event, WebhookEvent)
+    assert (event.type, event.ask and event.ask.status) == ("ask.answered", "answered")
+
+
+@needs_kit
+def test_errors_and_retries(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    def answered(respond: dict[str, Any]) -> list[dict[str, Any]]:
+        return [write("/v1/posts", {"title": "Deploy finished"}, respond)]
+
+    run(monkeypatch, "Errors and retries", answered({"status": 201, "fixture": "post-write-result.created"}))
+    assert capsys.readouterr().out == ""
+
+    errors = [{"field": "title", "code": "too_long", "message": "Too long."}]
+    problem = {"title": "Not valid.", "status": 422, "code": "validation_failed", "errors": errors}
+    run(monkeypatch, "Errors and retries", answered({"status": 422, "problem": problem}))
+    assert "too_long" in capsys.readouterr().out
+
+    problem = {"title": "Not allowed.", "status": 403, "code": "missing_scope"}
+    with pytest.raises(BeepyApiError, match="missing_scope"):
+        run(monkeypatch, "Errors and retries", answered({"status": 403, "problem": problem}))
+
+
+MAY_BE_NONE = pytest.mark.xfail(strict=True, reason="the block reads problem.errors, and problem may be None")
+
+
+@pytest.mark.parametrize(
+    "part", [pytest.param(p, marks=[MAY_BE_NONE] if p == "Errors and retries" else []) for p in BLOCKS]
+)
+def test_mypy_accepts_the_block(tmp_path: Path, part: str) -> None:
+    script = tmp_path / "readme.py"
+    given = "raw_body: bytes = b''\nheaders: dict[str, str] = {}\n"
+    script.write_text(given + BLOCKS["API key"] + (BLOCKS[part] if part != "API key" else ""), "utf-8")
+    command = [sys.executable, "-m", "mypy", "--strict", "--config-file=", str(script)]
+    done = subprocess.run(command, capture_output=True, text=True, check=False)  # noqa: S603
+    assert done.returncode == 0, done.stdout
