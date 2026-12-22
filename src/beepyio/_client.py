@@ -2,15 +2,16 @@
 # Copyright (c) 2026 Joystery Ltd
 """The client and its options."""
 
-import math
 import os
+import re
 import sys
-from collections.abc import Callable
-from typing import Self
-from urllib.parse import urlsplit
+from collections.abc import Callable, Mapping
+from typing import Any, Self
+from urllib.parse import unquote, urlsplit
 
 from beepyio._errors import BeepyConfigError, BeepyError
-from beepyio._http import Http, header_text
+from beepyio._http import Http, header_text, headers_of, json_of, seconds
+from beepyio._models import RawResponse
 from beepyio._resources import Asks, Channels, Key, Posts, Runs
 from beepyio._version import __version__
 
@@ -44,7 +45,7 @@ class Beepy:
             base_url=self._base_url,
             origin=origin,
             user_agent=_USER_AGENT if user_agent is None else f"{header_text('user_agent', user_agent)} {_USER_AGENT}",
-            timeout=_checked_timeout(timeout),
+            timeout=seconds("timeout", timeout),
             max_tries=_checked_tries(max_tries),
             on_retry=on_retry,
         )
@@ -62,6 +63,31 @@ class Beepy:
         if not api_key.strip():
             raise BeepyConfigError("the environment variable BEEPY_API_KEY is not set")
         return cls(api_key, base_url=os.environ.get("BEEPY_API_URL", "").strip() or _BASE_URL)
+
+    def request(
+        self,
+        method: str,
+        path: str,
+        query: Mapping[str, Any] | None = None,
+        json: Any = None,
+        idempotency_key: str | None = None,
+    ) -> RawResponse:
+        """Calls any operation of the API, also one that has no method here, with the same key, errors and time limit.
+
+        `path` starts with `/v1/`. A `GET` and a `DELETE` are tried again like every other call, and any other method
+        only with an `idempotency_key`.
+        """
+        if not isinstance(method, str) or not re.fullmatch("[A-Z]+", method):
+            raise BeepyConfigError("method must be an HTTP method in capital letters, such as GET")
+        answer = self._http.call(
+            method,
+            _checked_path(path),
+            query=query,
+            body=json,
+            idempotency_key=None if idempotency_key is None else header_text("idempotency_key", idempotency_key),
+            only_once=method not in ("GET", "DELETE") and idempotency_key is None,
+        )
+        return RawResponse(status=answer.status, headers=headers_of(answer), json=json_of(answer))
 
     def __repr__(self) -> str:
         return f"Beepy(base_url={self._base_url!r})"
@@ -97,10 +123,15 @@ def _checked_url(base_url: object) -> tuple[str, str]:
     return base_url.rstrip("/"), f"{url.scheme}://{url.netloc}"
 
 
-def _checked_timeout(timeout: object) -> float:
-    if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or not 0 < timeout < math.inf:
-        raise BeepyConfigError("timeout must be a number of seconds above 0")
-    return float(timeout)
+def _checked_path(path: object) -> str:
+    """A path that stays under the API address, whatever a server or a proxy makes of it."""
+    if not isinstance(path, str) or not path.startswith("/v1/"):
+        raise BeepyConfigError("path must be a text that starts with /v1/")
+    if any(not "!" <= character <= "~" or character in "?#\\" for character in path):
+        raise BeepyConfigError("path holds a character that must be percent-encoded, or a query: use query for that")
+    if any(unquote(part) in (".", "..") for part in path.split("/")):
+        raise BeepyConfigError("path must have no part that is . or ..")
+    return path
 
 
 def _checked_tries(max_tries: object) -> int:

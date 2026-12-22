@@ -2,20 +2,24 @@
 # Copyright (c) 2026 Joystery Ltd
 """The calls of the API, by what they are about."""
 
+import dataclasses
 import uuid
 from collections.abc import Mapping, Sequence
 from typing import Any
 from urllib.parse import quote
 
 from beepyio._errors import BeepyConfigError
-from beepyio._http import Http, header_text, is_replayed, object_of
-from beepyio._models import Ask, Channel, KeyInfo, Page, Post, PostWriteResult, Run, read, read_page
+from beepyio._http import Http, header_text, is_replayed, object_of, page_of, seconds, whole_number
+from beepyio._models import Ask, Channel, KeyInfo, Page, Post, PostWriteResult, Run, WaitResult
+from beepyio._wait import WAIT_CALL_S, until_answered
 
 
 def _segment(name: str, value: object) -> str:
     """An ID or a run key as one part of a path."""
     if not isinstance(value, str) or not value:
         raise BeepyConfigError(f"{name} must be a text that is not empty")
+    if value in (".", ".."):
+        raise BeepyConfigError(f"{name} must not be . or .., which a server may read as another path")
     try:
         return quote(value, safe="")
     except UnicodeEncodeError:
@@ -40,7 +44,7 @@ class Key:
 
     def get(self) -> KeyInfo:
         """What this key is, what it may do, and how much of its limits is used."""
-        return read(KeyInfo, object_of(self._http.call("GET", "/v1/key")))
+        return object_of(KeyInfo, self._http.call("GET", "/v1/key"))
 
     def revoke(self) -> None:
         """Revokes this key for good. Every later call with it fails."""
@@ -90,11 +94,11 @@ class Posts:
             language=language,
         )
         answer = self._http.call("POST", "/v1/posts", body=fields, idempotency_key=_key_of_write(idempotency_key))
-        return read(PostWriteResult, object_of(answer), replayed=is_replayed(answer))
+        return object_of(PostWriteResult, answer, replayed=is_replayed(answer))
 
     def get(self, post_id: str) -> Post:
         """One post."""
-        return read(Post, object_of(self._http.call("GET", f"/v1/posts/{_segment('post_id', post_id)}")))
+        return object_of(Post, self._http.call("GET", f"/v1/posts/{_segment('post_id', post_id)}"))
 
     def list(
         self,
@@ -119,11 +123,11 @@ class Posts:
             limit=limit,
             cursor=cursor,
         )
-        return read_page(Post, object_of(self._http.call("GET", "/v1/posts", query=query)))
+        return page_of(Post, self._http.call("GET", "/v1/posts", query=query))
 
     def resolve(self, post_id: str) -> Post:
         """Marks a post as resolved."""
-        return read(Post, object_of(self._http.call("POST", f"/v1/posts/{_segment('post_id', post_id)}/resolve")))
+        return object_of(Post, self._http.call("POST", f"/v1/posts/{_segment('post_id', post_id)}/resolve"))
 
     def retract(self, post_id: str) -> None:
         """Takes a post back."""
@@ -136,13 +140,156 @@ class Asks:
     def __init__(self, http: Http) -> None:
         self._http = http
 
+    def create(
+        self,
+        *,
+        title: str,
+        questions: Sequence[Mapping[str, Any]],
+        text: str | None = None,
+        channel_id: str | None = None,
+        priority: str | None = None,
+        kind: str | None = None,
+        expires_in: int | None = None,
+        ref: str | None = None,
+        metadata: Mapping[str, Any] | None = None,
+        callback_endpoint_id: str | None = None,
+        test_outcome: Mapping[str, Any] | None = None,
+        url: str | None = None,
+        event: str | None = None,
+        tags: Sequence[str] | None = None,
+        tone: str | None = None,
+        body: str | Mapping[str, Any] | Sequence[Any] | None = None,
+        body_type: str | None = None,
+        language: str | None = None,
+        idempotency_key: str | None = None,
+    ) -> Ask:
+        """Sends an ask and returns at once. `wait_for_answer` waits for its answer."""
+        fields = _given(
+            title=title,
+            questions=questions,
+            text=text,
+            channel_id=channel_id,
+            priority=priority,
+            kind=kind,
+            expires_in=expires_in,
+            ref=ref,
+            metadata=metadata,
+            callback_endpoint_id=callback_endpoint_id,
+            test_outcome=test_outcome,
+            url=url,
+            event=event,
+            tags=tags,
+            tone=tone,
+            body=body,
+            body_type=body_type,
+            language=language,
+        )
+        answer = self._http.call("POST", "/v1/asks", body=fields, idempotency_key=_key_of_write(idempotency_key))
+        return object_of(Ask, answer, replayed=is_replayed(answer))
+
     def get(self, ask_id: str) -> Ask:
         """One ask, with its answer when there is one."""
-        return read(Ask, object_of(self._http.call("GET", f"/v1/asks/{_segment('ask_id', ask_id)}")))
+        return object_of(Ask, self._http.call("GET", f"/v1/asks/{_segment('ask_id', ask_id)}"))
+
+    def list(
+        self,
+        *,
+        ref: str | None = None,
+        status: str | None = None,
+        channel_id: str | None = None,
+        limit: int | None = None,
+        cursor: str | None = None,
+    ) -> Page[Ask]:
+        """One page of asks. Give the page's `next_cursor` as `cursor` for the next one."""
+        query = _given(ref=ref, status=status, channel_id=channel_id, limit=limit, cursor=cursor)
+        return page_of(Ask, self._http.call("GET", "/v1/asks", query=query))
 
     def cancel(self, ask_id: str) -> Ask:
         """Cancels an ask that nobody has answered yet."""
-        return read(Ask, object_of(self._http.call("DELETE", f"/v1/asks/{_segment('ask_id', ask_id)}")))
+        return object_of(Ask, self._http.call("DELETE", f"/v1/asks/{_segment('ask_id', ask_id)}"))
+
+    def wait(self, ask_id: str) -> Ask:
+        """One wait call: the API holds it for some seconds and answers early when the ask is answered.
+
+        An ask that is still pending says in `retry_after_s` when to call again. `wait_for_answer` does all of this.
+        """
+        return self._wait_call(ask_id, WAIT_CALL_S)
+
+    def wait_for_answer(self, ask: Ask | str, timeout: float = 600.0) -> WaitResult:
+        """Waits until an ask is answered, expires or is cancelled, for `timeout` seconds at most.
+
+        `ask` is an ask or its ID. When the time runs out first, `end` of the result is `open` and the ask goes on.
+        """
+        limit = seconds("timeout", timeout)
+        if isinstance(ask, Ask) and ask.status != "pending":
+            return WaitResult(ask=ask, end=ask.status)
+        ask_id = ask.id if isinstance(ask, Ask) else ask
+        return until_answered(
+            timeout=limit,
+            wait=lambda call_limit: self._wait_call(ask_id, call_limit),
+            get=lambda: self.get(ask_id),
+            sleep=self._http.sleep,
+            now=self._http.now,
+        )
+
+    def create_and_wait(
+        self,
+        *,
+        title: str,
+        questions: Sequence[Mapping[str, Any]],
+        text: str | None = None,
+        channel_id: str | None = None,
+        priority: str | None = None,
+        kind: str | None = None,
+        expires_in: int | None = None,
+        ref: str | None = None,
+        metadata: Mapping[str, Any] | None = None,
+        callback_endpoint_id: str | None = None,
+        test_outcome: Mapping[str, Any] | None = None,
+        url: str | None = None,
+        event: str | None = None,
+        tags: Sequence[str] | None = None,
+        tone: str | None = None,
+        body: str | Mapping[str, Any] | Sequence[Any] | None = None,
+        body_type: str | None = None,
+        language: str | None = None,
+        idempotency_key: str | None = None,
+        timeout: float = 600.0,
+    ) -> WaitResult:
+        """Sends an ask and waits for its answer, for `timeout` seconds at most.
+
+        When the time runs out first, `end` of the result is `open` and the ask goes on.
+        """
+        seconds("timeout", timeout)  # before the ask is sent
+        ask = self.create(
+            title=title,
+            questions=questions,
+            text=text,
+            channel_id=channel_id,
+            priority=priority,
+            kind=kind,
+            expires_in=expires_in,
+            ref=ref,
+            metadata=metadata,
+            callback_endpoint_id=callback_endpoint_id,
+            test_outcome=test_outcome,
+            url=url,
+            event=event,
+            tags=tags,
+            tone=tone,
+            body=body,
+            body_type=body_type,
+            language=language,
+            idempotency_key=idempotency_key,
+        )
+        return dataclasses.replace(self.wait_for_answer(ask, timeout), replayed=ask.replayed)
+
+    def _wait_call(self, ask_id: str, limit: float) -> Ask:
+        path = f"/v1/asks/{_segment('ask_id', ask_id)}/wait"
+        answer = self._http.call("GET", path, only_once=True, timeout=limit)
+        ask = object_of(Ask, answer)
+        named = whole_number(answer.headers.get("Retry-After"))
+        return dataclasses.replace(ask, retry_after_s=named) if ask.retry_after_s is None and named else ask
 
 
 class Runs:
@@ -151,13 +298,78 @@ class Runs:
     def __init__(self, http: Http) -> None:
         self._http = http
 
+    def start(
+        self,
+        *,
+        run_key: str,
+        title: str,
+        channel_id: str | None = None,
+        text: str | None = None,
+        url: str | None = None,
+        priority: str | None = None,
+        step_count: int | None = None,
+        step_label: str | None = None,
+        idempotency_key: str | None = None,
+    ) -> Run:
+        """Starts a run. When a run with this `run_key` is still going, it returns that one, with `replayed` true."""
+        fields = _given(
+            run_key=run_key,
+            title=title,
+            channel_id=channel_id,
+            text=text,
+            url=url,
+            priority=priority,
+            step_count=step_count,
+            step_label=step_label,
+        )
+        answer = self._http.call("POST", "/v1/runs", body=fields, idempotency_key=_key_of_write(idempotency_key))
+        return object_of(Run, answer, replayed=is_replayed(answer) or answer.status == 200)
+
     def get(self, run: str) -> Run:
         """One run."""
-        return read(Run, object_of(self._http.call("GET", f"/v1/runs/{_segment('run', run)}")))
+        return object_of(Run, self._http.call("GET", f"/v1/runs/{_segment('run', run)}"))
+
+    def update(
+        self,
+        run: str,
+        *,
+        step_index: int | None = None,
+        step_count: int | None = None,
+        step_label: str | None = None,
+        text: str | None = None,
+        progress: int | None = None,
+    ) -> None:
+        """Reports how far a run is."""
+        fields = _given(
+            step_index=step_index,
+            step_count=step_count,
+            step_label=step_label,
+            text=text,
+            progress=progress,
+        )
+        self._http.call("PATCH", f"/v1/runs/{_segment('run', run)}", body=fields)
 
     def heartbeat(self, run: str) -> None:
         """Says that a run is still going."""
         self._http.call("PATCH", f"/v1/runs/{_segment('run', run)}", body={})
+
+    def end(
+        self,
+        run: str,
+        *,
+        result: str,
+        text: str | None = None,
+        url: str | None = None,
+        body: str | Mapping[str, Any] | Sequence[Any] | None = None,
+        body_type: str | None = None,
+        language: str | None = None,
+        idempotency_key: str | None = None,
+    ) -> Run:
+        """Ends a run. `result` is `succeeded`, `failed` or `cancelled`."""
+        fields = _given(result=result, text=text, url=url, body=body, body_type=body_type, language=language)
+        path = f"/v1/runs/{_segment('run', run)}/end"
+        answer = self._http.call("POST", path, body=fields, idempotency_key=_key_of_write(idempotency_key))
+        return object_of(Run, answer, replayed=is_replayed(answer))
 
 
 class Channels:
@@ -166,6 +378,17 @@ class Channels:
     def __init__(self, http: Http) -> None:
         self._http = http
 
+    def list(
+        self,
+        *,
+        type: str | None = None,  # noqa: A002  the API's name
+        limit: int | None = None,
+        cursor: str | None = None,
+    ) -> Page[Channel]:
+        """One page of channels. Give the page's `next_cursor` as `cursor` for the next one."""
+        query = _given(type=type, limit=limit, cursor=cursor)
+        return page_of(Channel, self._http.call("GET", "/v1/channels", query=query))
+
     def get(self, channel_id: str) -> Channel:
         """One channel."""
-        return read(Channel, object_of(self._http.call("GET", f"/v1/channels/{_segment('channel_id', channel_id)}")))
+        return object_of(Channel, self._http.call("GET", f"/v1/channels/{_segment('channel_id', channel_id)}"))

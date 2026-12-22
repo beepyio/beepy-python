@@ -191,6 +191,32 @@ class Ask:
     replayed: bool = False
     """True when this is the stored answer of an earlier call with the same idempotency key."""
 
+    def approved(self, question: str = "confirm", option: str = "approve") -> bool:
+        """True only when the ask is answered, and the answer to `question` is `option` and nothing else.
+
+        The answer of a stand-in counts, and so does one made with a test key: `answer.answered_as` and `answer.source`
+        tell them apart.
+        """
+        if self.status != "answered" or self.answer is None:
+            return False
+        value = self.answer.answers.get(question)
+        return value is not None and value.options == [option]
+
+
+@dataclass(frozen=True, kw_only=True)
+class WaitResult:
+    """How the wait for an answer ended."""
+
+    ask: Ask
+    end: str
+    """`answered`, `expired`, `cancelled`, or `open` when the time ran out first. A status that is new is kept."""
+    replayed: bool = False
+    """True when the ask was there already: it was created by an earlier call with the same idempotency key."""
+
+    def approved(self, question: str = "confirm", option: str = "approve") -> bool:
+        """True only when the wait ended with an answer, and the answer to `question` is `option` and nothing else."""
+        return self.end == "answered" and self.ask.approved(question, option)
+
 
 @dataclass(frozen=True, kw_only=True)
 class Run:
@@ -368,15 +394,72 @@ class Page(Generic[T]):
     """Fields the API sent that this release does not know."""
 
 
-# The reader. A value that is missing, null or of another type reads as the empty value of its field, never as an error.
+@dataclass(frozen=True, kw_only=True)
+class RawResponse:
+    """The answer to a raw request."""
+
+    status: int
+    headers: dict[str, str]
+    """By the names the API sent. A header that came more than once is one text, with commas."""
+    json: Any = None
+    """The JSON of the body; None when there was no body."""
+
+
+# The reader. A field that is missing or null reads as the empty value of its type. One of another type is an error when
+# reading strictly, as for the result of a call. In what the API says about an error it reads as missing.
 
 _OURS = ("extra", "replayed")  # names the API never uses
 
-_Reader = Callable[[object], Any]
+_Reader = Callable[[object, bool], Any]
+
+
+class WrongTypeError(Exception):
+    """A field came with another JSON type than the API promises."""
+
+
+def _nothing(value: object, strict: bool) -> Any:
+    """What `value` reads as when its type is not the one expected."""
+    if strict and value is not None:
+        raise WrongTypeError
+    return None
 
 
 def _plain(kind: type) -> _Reader:
-    return lambda value: value if type(value) is kind else None
+    return lambda value, strict: value if type(value) is kind else _nothing(value, strict)
+
+
+def _whole(value: list[Any] | dict[str, Any], entries: list[Any], strict: bool) -> bool:
+    """Whether every entry could be read. A list without its bad entry would say something the API did not."""
+    if None in entries:
+        _nothing(value, strict)
+        return False
+    return True
+
+
+def _list_of(item: _Reader) -> _Reader:
+    def read_list(value: object, strict: bool) -> Any:
+        if not isinstance(value, list):
+            return _nothing(value, strict)
+        items = [item(entry, strict) for entry in value]
+        return items if _whole(value, items, strict) else None
+
+    return read_list
+
+
+def _dict_of(item: _Reader) -> _Reader:
+    def read_dict(value: object, strict: bool) -> Any:
+        if not isinstance(value, dict):
+            return _nothing(value, strict)
+        entries = {name: item(entry, strict) for name, entry in value.items()}
+        return entries if _whole(value, list(entries.values()), strict) else None
+
+    return read_dict
+
+
+def _object_of(model: type[Any]) -> _Reader:
+    return lambda value, strict: (
+        read(model, value, strict=strict) if isinstance(value, dict) else _nothing(value, strict)
+    )
 
 
 def _reader_of(hint: Any) -> _Reader:
@@ -386,18 +469,10 @@ def _reader_of(hint: Any) -> _Reader:
         (inner,) = (a for a in args if a is not NoneType)
         return _reader_of(inner)
     if origin is list:
-        item = _reader_of(args[0])
-        return lambda value: [r for v in value if (r := item(v)) is not None] if isinstance(value, list) else None
-    if origin is dict and args[1] is not Any:
-        entry = _reader_of(args[1])
-        return lambda value: (
-            {k: r for k, v in value.items() if (r := entry(v)) is not None} if isinstance(value, dict) else None
-        )
+        return _list_of(_reader_of(args[0]))
     if origin is dict:
-        return _plain(dict)
-    if hint in (str, int, bool):
-        return _plain(hint)
-    return lambda value: read(hint, value) if isinstance(value, dict) else None
+        return _plain(dict) if args[1] is Any else _dict_of(_reader_of(args[1]))
+    return _plain(hint) if hint in (str, int, bool) else _object_of(hint)
 
 
 def _empty_of(hint: Any) -> object:
@@ -413,27 +488,22 @@ def _readers_of(model: type[Any]) -> dict[str, tuple[Any, _Reader]]:
     return {f.name: (f.type, _reader_of(f.type)) for f in fields(model) if f.name not in _OURS}
 
 
-def _values(model: type[Any], data: Mapping[str, object]) -> dict[str, Any]:
+def read(model: type[T], data: Mapping[str, object], *, strict: bool = True, **ours: object) -> T:
+    """An object of `model` from what the API sent. `ours` are the fields that are not the API's."""
     readers = _readers_of(model)  # type: ignore[arg-type]  # mypy does not see that a class is hashable
     values: dict[str, Any] = {}
     for name, (hint, reader) in readers.items():
-        value = reader(data.get(name))
+        value = reader(data.get(name), strict)
         values[name] = _empty_of(hint) if value is None else value
-    if any(f.name == "extra" for f in fields(model)):
+    if any(f.name == "extra" for f in fields(model)):  # type: ignore[arg-type]
         values["extra"] = {name: value for name, value in data.items() if name not in readers}
-    return values
-
-
-def read(model: type[T], data: Mapping[str, object], **ours: object) -> T:
-    """An object of `model` from what the API sent. `ours` are the fields that are not the API's."""
-    return model(**_values(model, data), **ours)
+    return model(**values, **ours)
 
 
 def read_page(item: type[T], data: Mapping[str, object]) -> Page[T]:
     """A page whose entries are of the type `item`."""
-    items, cursor = data.get("data"), data.get("next_cursor")
     return Page(
-        data=[read(item, entry) for entry in items if isinstance(entry, dict)] if isinstance(items, list) else [],
-        next_cursor=cursor if isinstance(cursor, str) else None,
+        data=_list_of(_object_of(item))(data.get("data"), True) or [],
+        next_cursor=_plain(str)(data.get("next_cursor"), True),
         extra={name: value for name, value in data.items() if name not in ("data", "next_cursor")},
     )

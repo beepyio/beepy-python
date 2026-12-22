@@ -10,12 +10,14 @@ import errno
 import importlib
 import io
 import json
+import math
 import re
 import socket
 import ssl
 import time
 import urllib.request
 from collections.abc import Callable, Mapping
+from contextlib import suppress
 from dataclasses import dataclass
 from email.message import Message
 from http.client import HTTPConnection, HTTPException, HTTPResponse, HTTPSConnection
@@ -24,7 +26,7 @@ from urllib.error import URLError
 from urllib.parse import urlencode
 
 from beepyio._errors import BeepyApiError, BeepyConfigError, BeepyError, BeepyNetworkError
-from beepyio._models import Problem, read
+from beepyio._models import Page, Problem, WrongTypeError, read, read_page
 from beepyio._retry import with_retries
 
 T = TypeVar("T")
@@ -236,7 +238,9 @@ class Http:
         self._max_tries = max_tries
         self._on_retry = on_retry
         self._transport = Transport(origin, api_key)
-        self.sleep: Callable[[float], None] = time.sleep  # a test puts its own here
+        # A test puts its own in the place of these two.
+        self.sleep: Callable[[float], None] = time.sleep
+        self.now: Callable[[], float] = time.monotonic
 
     def call(
         self,
@@ -247,12 +251,16 @@ class Http:
         body: object = None,
         idempotency_key: str | None = None,
         key_gone_is_done: bool = False,
+        only_once: bool = False,
+        timeout: float | None = None,
     ) -> Answer:
-        """The `2xx` answer of a call, tried again where that can help.
+        """The `2xx` answer of a call, tried again where that can help, unless `only_once`.
 
-        With `key_gone_is_done`, a refused key on a later try means that an earlier one did the work.
+        With `key_gone_is_done`, a refused key on a later try means that an earlier one did the work. `timeout` is used
+        instead of the client's.
         """
-        url = self._base_url + path + (f"?{urlencode(_pairs(query))}" if query else "")
+        pairs = _pairs(query or {})
+        url = self._base_url + path + (f"?{urlencode(pairs)}" if pairs else "")
         headers = {"User-Agent": self._user_agent}
         content = None if body is None else _json_bytes(body)
         if content is not None:
@@ -261,7 +269,7 @@ class Http:
             headers["Idempotency-Key"] = idempotency_key
 
         def attempt(number: int) -> Answer:
-            answer = self._transport.exchange(method, url, headers, content, self._timeout)
+            answer = self._transport.exchange(method, url, headers, content, timeout or self._timeout)
             if 200 <= answer.status < 300:
                 return answer
             error = _api_error(answer)
@@ -269,15 +277,46 @@ class Http:
                 return answer
             raise error
 
-        return with_retries(attempt, max_tries=self._max_tries, sleep=self.sleep, on_retry=self._on_retry)
+        max_tries = 1 if only_once else self._max_tries
+        return with_retries(attempt, max_tries=max_tries, sleep=self.sleep, on_retry=self._on_retry)
 
 
-def object_of(answer: Answer) -> dict[str, Any]:
-    """The JSON object of a `2xx` answer. Anything else is an error that no other try can mend: the work may be done."""
+def _unreadable(answer: Answer) -> BeepyApiError:
+    """A `2xx` answer that is not what the call returns. No other try can mend it: the work may be done."""
+    return BeepyApiError(answer.status, f"http_{answer.status}", None, answer.headers.get("X-Request-Id"))
+
+
+def object_of(model: type[T], answer: Answer, **ours: bool) -> T:
+    """The object of `model` in a `2xx` answer. `ours` are the fields that are not the API's."""
     data = _json_object(answer.body)
-    if data is None:
-        raise BeepyApiError(answer.status, f"http_{answer.status}", None, answer.headers.get("X-Request-Id"))
-    return data
+    if data is not None:
+        with suppress(WrongTypeError):
+            return read(model, data, **ours)
+    raise _unreadable(answer)
+
+
+def page_of(item: type[T], answer: Answer) -> Page[T]:
+    """The page in a `2xx` answer. Its entries are of the type `item`."""
+    data = _json_object(answer.body)
+    if data is not None:
+        with suppress(WrongTypeError):
+            return read_page(item, data)
+    raise _unreadable(answer)
+
+
+def json_of(answer: Answer) -> Any:
+    """Whatever JSON a `2xx` answer holds, or None when it has no body."""
+    if not answer.body:
+        return None
+    try:
+        return json.loads(answer.body)
+    except (ValueError, RecursionError):
+        raise _unreadable(answer) from None
+
+
+def headers_of(answer: Answer) -> dict[str, str]:
+    """The headers by name. One that came more than once is one text, with commas."""
+    return {name: ", ".join(answer.headers.get_all(name, [])) for name in answer.headers}
 
 
 def is_replayed(answer: Answer) -> bool:
@@ -292,6 +331,13 @@ def header_text(name: str, value: object) -> str:
     if re.search(r"[^\t\x20-\x7e\xa0-\xff]", value):
         raise BeepyConfigError(f"{name} holds a character that a header cannot carry")
     return value
+
+
+def seconds(name: str, value: object) -> float:
+    """`value`, when it is a time limit."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0 < value < math.inf:
+        raise BeepyConfigError(f"{name} must be a number of seconds above 0")
+    return float(value)
 
 
 def _json_bytes(body: object) -> bytes:
@@ -309,23 +355,34 @@ def _json_object(body: bytes) -> dict[str, Any] | None:
     return data if isinstance(data, dict) else None
 
 
-def _pairs(query: Mapping[str, object]) -> list[tuple[str, object]]:
-    """A list is sent as its name repeated."""
+def _pairs(query: Mapping[str, object]) -> list[tuple[str, str]]:
+    """A list is sent as its name repeated, and None is not sent."""
     return [
-        (name, item)
+        (name, _query_text(name, item))
         for name, value in query.items()
         for item in (value if isinstance(value, (list, tuple)) else [value])
+        if item is not None
     ]
 
 
-def _whole_number(text: str | None) -> int | None:
+def _query_text(name: str, value: object) -> str:
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    text = str(value) if isinstance(value, (str, int, float)) else None
+    if text is None or re.search("[\ud800-\udfff]", text):
+        raise BeepyConfigError(f"{name} must be a text, a number, True or False, or a list of these")
+    return text
+
+
+def whole_number(text: str | None) -> int | None:
     return int(text) if text is not None and re.fullmatch(r"[0-9]{1,15}", text := text.strip()) else None
 
 
 def _api_error(answer: Answer) -> BeepyApiError:
     data = _json_object(answer.body) or {}
-    problem = read(Problem, data) if isinstance(data.get("code"), str) and isinstance(data.get("title"), str) else None
-    wait = _whole_number(answer.headers.get("Retry-After"))
+    is_problem = isinstance(data.get("code"), str) and isinstance(data.get("title"), str)
+    problem = read(Problem, data, strict=False) if is_problem else None
+    wait = whole_number(answer.headers.get("Retry-After"))
     if wait is None and problem is not None and problem.retry_after_s is not None and problem.retry_after_s >= 0:
         wait = problem.retry_after_s
     return BeepyApiError(

@@ -28,9 +28,11 @@ from beepyio._models import (
     PostLink,
     PostWriteResult,
     Problem,
+    RawResponse,
     Run,
     Sender,
     UsageLine,
+    WaitResult,
 )
 
 __all__ = [
@@ -62,7 +64,9 @@ __all__ = [
     "PostLink",
     "PostWriteResult",
     "Problem",
+    "RawResponse",
     "Run",
     "Sender",
     "UsageLine",
+    "WaitResult",
 ]
