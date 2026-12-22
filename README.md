@@ -94,6 +94,24 @@ if result.approved():
 
 Wait for an answer in a job or a script, not inside a web request.
 
+## Async code
+
+In `async` code use `AsyncBeepy`: the same methods, with `await`. If you cancel a call, a post or an ask that is already on its way may still arrive.
+
+```python
+from beepyio import AsyncBeepy
+from fastapi import FastAPI
+
+app = FastAPI()
+beepy = AsyncBeepy.from_env()  # BEEPY_API_KEY
+
+@app.post("/orders")
+async def new_order(product: str):
+    ...  # save the order
+    await beepy.posts.create(title="New order", text=product)
+    return {"ok": True}
+```
+
 ## Report a run
 
 Report a job's progress, from start to end. With a key for several channels, go on with `run.id`: the `run_key` works only with a key for one channel.

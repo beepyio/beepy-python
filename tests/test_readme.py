@@ -11,6 +11,7 @@ import re
 import subprocess
 import sys
 import time
+import types
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -31,6 +32,14 @@ PARTS = re.findall(
     flags=re.MULTILINE | re.DOTALL,
 )
 BLOCKS = dict(PARTS)
+ON_ITS_OWN = ("API key", "Async code")  # these make their client themselves
+FASTAPI = """
+from collections.abc import Callable
+from typing import Any
+
+class FastAPI:
+    def post(self, path: str) -> Callable[[Callable[..., Any]], Callable[..., Any]]: ...
+"""  # the part of FastAPI that the README uses, so that the tests need no web framework
 
 needs_kit = pytest.mark.skipif("BEEPY_KIT_DIR" not in os.environ, reason="needs the kit")
 
@@ -64,7 +73,7 @@ def run(monkeypatch: pytest.MonkeyPatch, part: str, timeline: list[dict[str, Any
     monkeypatch.setenv("BEEPY_WEBHOOK_SECRET", SECRET)
     with mock(timeline) as url:
         monkeypatch.setenv("BEEPY_API_URL", url)
-        for name in ("API key", part):
+        for name in [part] if part in ON_ITS_OWN else ["API key", part]:
             exec(compile(BLOCKS[name], f"README.md, {name}", "exec"), names)  # noqa: S102  our own README
     return names
 
@@ -75,6 +84,7 @@ def test_every_block_is_tested() -> None:
         "API key",
         "First post",
         "Ask and wait for the answer",
+        "Async code",
         "Report a run",
         "Check a webhook signature",
         "Errors and retries",
@@ -110,6 +120,23 @@ def test_ask_and_wait_for_the_answer(monkeypatch: pytest.MonkeyPatch, answer: st
     result = run(monkeypatch, "Ask and wait for the answer", timeline)["result"]
     assert isinstance(result, WaitResult)
     assert (result.end, result.approved()) == ("answered", approved)
+
+
+@needs_kit
+def test_async_code(monkeypatch: pytest.MonkeyPatch) -> None:
+    class FastAPI:
+        def post(self, path: str) -> Any:
+            assert path == "/orders"
+            return lambda route: route
+
+    fastapi: Any = types.ModuleType("fastapi")
+    fastapi.FastAPI = FastAPI
+    monkeypatch.setitem(sys.modules, "fastapi", fastapi)
+    body = {"title": "New order", "text": "Lamp"}
+    timeline = [write("/v1/posts", body, {"status": 201, "fixture": "post-write-result.created"})]
+    called = "\nimport asyncio\nanswer = asyncio.run(new_order('Lamp'))"
+    monkeypatch.setitem(BLOCKS, "Async code", BLOCKS["Async code"] + called)
+    assert run(monkeypatch, "Async code", timeline)["answer"] == {"ok": True}
 
 
 @needs_kit
@@ -159,7 +186,10 @@ def test_errors_and_retries(monkeypatch: pytest.MonkeyPatch, capsys: pytest.Capt
 def test_mypy_accepts_the_block(tmp_path: Path, part: str) -> None:
     script = tmp_path / "readme.py"
     given = "raw_body: bytes = b''\nheaders: dict[str, str] = {}\n"
-    script.write_text(given + BLOCKS["API key"] + (BLOCKS[part] if part != "API key" else ""), "utf-8")
-    command = [sys.executable, "-m", "mypy", "--strict", "--config-file=", str(script)]
+    script.write_text(given + ("" if part in ON_ITS_OWN else BLOCKS["API key"]) + BLOCKS[part], "utf-8")
+    (tmp_path / "fastapi.pyi").write_text(FASTAPI, "utf-8")
+    # The route has no result type, as is usual with FastAPI. What stands in it is checked all the same.
+    options = ["--allow-untyped-defs", "--allow-incomplete-defs"] if part == "Async code" else []
+    command = [sys.executable, "-m", "mypy", "--strict", *options, "--config-file=", str(script)]
     done = subprocess.run(command, capture_output=True, text=True, check=False)  # noqa: S603
     assert done.returncode == 0, done.stdout
