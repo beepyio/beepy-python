@@ -1,7 +1,7 @@
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset=".github/assets/beepy-python-lockup-color-on-dark.svg">
-    <img alt="beepy. and the Python logo" src=".github/assets/beepy-python-lockup-color-on-light.svg" width="360">
+    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/beepyio/beepy-python/main/.github/assets/beepy-python-banner-dark.svg">
+    <img alt="beepy. and the Python logo, then the command pip install beepyio" src="https://raw.githubusercontent.com/beepyio/beepy-python/main/.github/assets/beepy-python-banner-light.svg" width="560">
   </picture>
 </p>
 
@@ -10,12 +10,128 @@
   Send posts and asks to yourself and your team in the Beepy mobile app.
 </p>
 
+<!-- NOT RELEASED YET. At 0.1.0: delete from this line to the line "AT 0.1.0:", both included, and the closing mark after the links. -->
+<p align="center">
+  <a href="https://github.com/beepyio/beepy-python/blob/main/LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-545B65?style=flat-square&labelColor=13253D"></a>
+</p>
+
+<p align="center">
+  <a href="https://docs.beepy.io/api">API reference</a> ·
+  <a href="https://app.beepy.io">Web dashboard</a> ·
+  <a href="https://beepy.io/support">Support</a>
+</p>
+
 > **Not released yet.** The Beepy SDK for Python is in development and there is no package to install. Until then, use the
 > [Beepy API](https://docs.beepy.io/api) directly.
 
-## Docs and help
+<!-- AT 0.1.0:
+<p align="center">
+  <a href="https://pypi.org/project/beepyio/"><img alt="pypi version" src="https://img.shields.io/pypi/v/beepyio?label=pypi&color=264D83&style=flat-square&labelColor=13253D"></a>
+  <a href="https://github.com/beepyio/beepy-python/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/beepyio/beepy-python/actions/workflows/ci.yml/badge.svg?branch=main"></a>
+  <a href="https://github.com/beepyio/beepy-python/blob/main/LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-545B65?style=flat-square&labelColor=13253D"></a>
+</p>
 
-- **Docs:** [API reference](https://docs.beepy.io/api)
-- **Help:** [Beepy support](https://beepy.io/support) for your account or delivery.
-- **Security:** report problems privately, as [`SECURITY.md`](SECURITY.md) describes.
-- **License:** [MIT](LICENSE). Python™ and the Python logo are trademarks of the Python Software Foundation. Not affiliated with Beepy.
+<p align="center">
+  <a href="https://docs.beepy.io/sdks/python">Docs</a> ·
+  <a href="https://docs.beepy.io/api">API reference</a> ·
+  <a href="https://app.beepy.io">Web dashboard</a> ·
+  <a href="https://beepy.io/support">Support</a>
+</p>
+-->
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/beepyio/beepy-python/main/.github/assets/beepy-sdk-ask-story-dark.png">
+    <img alt="An ask in Beepy: Ship v2.4.1 to production? Approve: approved by Dana Whitfield after 42s, the deploy runs. Deny: denied by Dana Whitfield after 1m 5s, nothing is deployed." src="https://raw.githubusercontent.com/beepyio/beepy-python/main/.github/assets/beepy-sdk-ask-story-light.png" width="584">
+  </picture>
+</p>
+
+## Install
+
+```sh
+pip install beepyio
+```
+
+You need Python 3.11 or newer and the **Beepy mobile app** on your phone. Certificate error on a Mac? Install `"beepyio[certifi]"` instead.
+
+## API key
+
+Make a key in the [web dashboard](https://app.beepy.io), in the channel's settings under **Credentials**. Keep it in the environment variable `BEEPY_API_KEY`, never in code.
+
+```python
+import os
+from beepyio import Beepy, Webhook
+
+beepy = Beepy.from_env()  # BEEPY_API_KEY
+```
+
+## First post
+
+```python
+post = beepy.posts.create(title="Deploy finished", text="api v2.4.1 is live")
+```
+
+It reaches your Beepy workspace, not your own app's users. A key for several channels also needs the channel's ID.
+
+## Ask and wait for the answer
+
+```python
+result = beepy.asks.create_and_wait(
+    title="Ship v2.4.1 to production?",
+    kind="deploy",
+    expires_in=600,
+    questions=[{"key": "confirm", "options": [
+        {"key": "approve", "label": "Approve", "recommended": True},
+        {"key": "deny", "label": "Deny"},
+    ]}],
+    timeout=600,
+)
+if result.approved():
+    ...  # deploy
+```
+
+`approved()` is true only for **Approve**. Deny, no answer, an expired or canceled ask: all false.
+
+## Report a run
+
+Report a job's progress, from start to end.
+
+```python
+run = beepy.runs.start(run_key="backup:2026-12-22", title="Nightly backup", step_count=3)
+beepy.runs.update(run.id, step_index=2, step_label="Upload")
+beepy.runs.end(run.id, result="succeeded")
+```
+
+## Check a webhook signature
+
+Beepy signs every webhook event. Check the raw body before you parse it.
+
+```python
+event = Webhook(os.environ["BEEPY_WEBHOOK_SECRET"]).verify(raw_body, headers)  # raises BeepyWebhookError
+```
+
+## Errors and retries
+
+Calls are tried up to 3 times with the same idempotency key when another try can help. A quota and other `4xx` errors come back at once.
+
+```python
+from beepyio import BeepyApiError
+
+try:
+    beepy.posts.create(title="Deploy finished")
+except BeepyApiError as error:
+    if error.code == "validation_failed":
+        print(error.problem.errors)
+    else:
+        raise
+```
+
+## Versions and support
+
+Python 3.11, 3.12, 3.13, 3.14 and 3.15. An old version is dropped only in a minor release. While the version starts with 0, a minor release may also change a name; the changelog says when.
+
+- **Docs:** [Python](https://docs.beepy.io/sdks/python) · [API reference](https://docs.beepy.io/api) · [Webhooks](https://docs.beepy.io/api/webhooks)
+- **Help:** [Beepy support](https://beepy.io/support) for your account or delivery; [issues](https://github.com/beepyio/beepy-python/issues) for a bug in this SDK.
+- **Security:** report problems privately, as [`SECURITY.md`](https://github.com/beepyio/beepy-python/blob/main/SECURITY.md) describes.
+- **Privacy and terms:** [Privacy Policy](https://beepy.io/privacy) · [Terms of Service](https://beepy.io/terms)
+- **License:** [MIT](https://github.com/beepyio/beepy-python/blob/main/LICENSE). The Beepy name and logos are trademarks of Joystery Ltd and are not covered by it. Python™ and the Python logo are trademarks of the Python Software Foundation. Not affiliated with Beepy.
