@@ -2,6 +2,8 @@
 # Copyright (c) 2026 Joystery Ltd
 """`api.txt` against the package, and against the names that all Beepy SDKs share."""
 
+import ast
+import itertools
 import json
 import os
 import re
@@ -27,8 +29,34 @@ def test_every_exported_name_is_in_the_file() -> None:
     assert {re.split(r"[.(:]", line)[0] for line in api.lines()} == set(beepyio.__all__)
 
 
+def without_comment(made: ast.ClassDef) -> Iterator[str]:
+    """The class itself, its methods, and what its `__init__` sets, where no text explains them."""
+    if not ast.get_docstring(made):
+        yield made.name
+    for function in [node for node in made.body if isinstance(node, ast.FunctionDef)]:
+        if not function.name.startswith("_") and not ast.get_docstring(function):
+            yield f"{made.name}.{function.name}"
+        if function.name == "__init__":
+            for node, after in itertools.pairwise([*function.body, ast.Pass()]):
+                if isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Attribute):
+                    name = node.targets[0].attr
+                    if not name.startswith("_") and not isinstance(getattr(after, "value", None), ast.Constant):
+                        yield f"{made.name}.{name}"
+
+
+def test_every_public_name_has_a_comment() -> None:
+    files = [
+        Path(beepyio.__file__).parent / f"_{name}.py" for name in ("client", "errors", "models", "resources", "webhook")
+    ]
+    classes = [
+        node for file in files for node in ast.parse(file.read_text("utf-8")).body if isinstance(node, ast.ClassDef)
+    ]
+    assert {made.name for made in classes} >= set(beepyio.__all__)
+    assert [name for made in classes for name in without_comment(made)] == []
+
+
 class Kit:
-    """The lines that the kit's description of the interface comes to in Python, without the webhook names for now."""
+    """The lines that the kit's description of the interface comes to in Python."""
 
     def __init__(self, folder: Path) -> None:
         self.interface = json.loads((folder / "interface.json").read_text("utf-8"))
@@ -57,8 +85,10 @@ class Kit:
             yield f"{owner['python']}.{field['name']}: {hint}{optional}"
 
     def types(self) -> Iterator[str]:
-        ours = [t for t in self.models["ours"] if "python" in t["languages"] and not t["name"].startswith("Webhook")]
+        ours = [t for t in self.models["ours"] if "python" in t["languages"]]
         for owner in self.models["returned"] + ours:
+            if not owner["fields"]:
+                continue  # the class with the webhook check, which has a method and no field
             yield owner["name"]
             yield from self.fields(owner | {"python": owner["name"]})
             if owner.get("extra"):
@@ -71,9 +101,8 @@ class Kit:
         yield f"{base}(Exception)"
         for error in self.interface["errors"]["types"]:
             name, also = re.fullmatch(r"(\w+)(?: \(also a (\w+)\))?", error["python"]).groups()  # type: ignore[union-attr]
-            if error["type"] != "webhook":
-                yield f"{name}({base}{f', {also}' if also else ''})"
-                yield from self.fields(error | {"python": name})
+            yield f"{name}({base}{f', {also}' if also else ''})"
+            yield from self.fields(error | {"python": name})
 
     def client(self) -> Iterator[str]:
         types = {
@@ -119,8 +148,26 @@ class Kit:
         for start in op.get("on", ["Beepy"]):
             yield f"{start}.{name.removeprefix('ask.')}({call}) -> {returns}"
 
+    def webhook(self, op: dict[str, Any]) -> Iterator[str]:
+        """The one op that is not on the client: its class is made with arguments of its own."""
+        types = {"string": "str", "seconds": "float", "raw body": "bytes | str", "map<string>": "Mapping[str, str]"}
+        secret, tolerance = op["constructor"]
+        made = f"Webhook({secret['name']}, {tolerance['name']}={tolerance['default']})"
+        assert tolerance["names"]["python"] == made
+        yield (
+            f"Webhook({secret['name']}: {types[secret['type']]}, "
+            f"{tolerance['name']}: {types[tolerance['type']]} = {tolerance['default']}) -> None"
+        )
+        assert op["names"]["python"]["signature"] == "Webhook(secret).verify(payload, headers)"
+        arguments = ", ".join(f"{a['name']}: {types[a['type']]}" for a in op["arguments"])
+        yield f"Webhook.verify({arguments}) -> {op['returns']['type']}"
+
     def lines(self) -> list[str]:
-        ops = [line for op in self.interface["ops"] if op["op"] != "webhook.verify" for line in self.method(op)]
+        ops = [
+            line
+            for op in self.interface["ops"]
+            for line in (self.webhook(op) if op["op"] == "webhook.verify" else self.method(op))
+        ]
         return sorted([*self.types(), *self.errors(), *self.client(), *ops])
 
 

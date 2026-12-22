@@ -18,8 +18,10 @@ from beepyio import (
     BeepyConfigError,
     BeepyError,
     BeepyNetworkError,
+    BeepyWebhookError,
     RawResponse,
     WaitResult,
+    Webhook,
 )
 from beepyio._models import read
 from beepyio._version import __version__
@@ -100,6 +102,8 @@ def _error(error: Exception) -> dict[str, Any]:
             return {"type": "network", "message": str(error), "url": error.url, "reason": error.reason}
         case BeepyConfigError():
             return {"type": "config", "message": str(error)}
+        case BeepyWebhookError():
+            return {"type": "webhook", "message": str(error), "reason": error.reason}
         case _:
             return {"type": "driver", "message": f"{type(error).__name__}: {error}"}
 
@@ -118,8 +122,13 @@ def _arguments(op: dict[str, Any], args: dict[str, Any]) -> tuple[list[Any], dic
     return first, named
 
 
-def _started_with(client: Beepy, args: dict[str, Any]) -> object:
-    """What the method is on: the ask or the result that the kit gives, else the client."""
+def _started_with(client: Beepy, clock: _Clock, args: dict[str, Any]) -> object:
+    """What the method is on: the ask, the result or the webhook secret that the kit gives, else the client."""
+    if "secret" in args:
+        tolerance = {"tolerance": args.pop("tolerance_s")} if "tolerance_s" in args else {}
+        webhook = Webhook(args.pop("secret"), **tolerance)
+        webhook._now = clock.now
+        return webhook
     if "ask" in args:
         return read(Ask, args.pop("ask"))
     if "result" in args:
@@ -142,7 +151,7 @@ def _call(message: dict[str, Any], ops: dict[str, dict[str, Any]]) -> dict[str, 
         clock = _Clock(message["kit_url"], message["now_ms"])
         client._http.sleep, client._http.now = clock.sleep, clock.now
         op, args = ops[message["op"]], dict(message["args"])
-        method = _method(_started_with(client, args), op)
+        method = _method(_started_with(client, clock, args), op)
         if method is None:
             raise DriverError(f"no op {message['op']}")
         first, named = _arguments(op, args)
@@ -161,7 +170,7 @@ def _call(message: dict[str, Any], ops: dict[str, dict[str, Any]]) -> dict[str, 
 
 
 def _hello(ops: dict[str, dict[str, Any]]) -> dict[str, Any]:
-    client, on = Beepy("bpy_test_example"), {"Ask": Ask, "WaitResult": WaitResult}
+    client, on = Beepy("bpy_test_example"), {"Ask": Ask, "WaitResult": WaitResult, "Webhook": Webhook}
     built = [
         name for name, op in ops.items() if all(_method(on.get(start, client), op) for start in op.get("on", ["Beepy"]))
     ]

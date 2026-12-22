@@ -85,6 +85,8 @@ BeepyError(Exception)
 BeepyNetworkError(BeepyError)
 BeepyNetworkError.reason: str
 BeepyNetworkError.url: str
+BeepyWebhookError(BeepyError)
+BeepyWebhookError.reason: str
 BodySummary
 BodySummary.bytes: int
 BodySummary.invalid: bool | None
@@ -282,3 +284,12 @@ WaitResult.approved(question: str = 'confirm', option: str = 'approve') -> bool
 WaitResult.ask: Ask
 WaitResult.end: str
 WaitResult.replayed: bool
+Webhook(secret: str, tolerance: float = 300) -> None
+Webhook.verify(payload: bytes | str, headers: Mapping[str, str]) -> WebhookEvent
+WebhookEvent
+WebhookEvent.ask: Ask | None
+WebhookEvent.data: dict[str, Any]
+WebhookEvent.id: str
+WebhookEvent.run: Run | None
+WebhookEvent.timestamp: str
+WebhookEvent.type: str

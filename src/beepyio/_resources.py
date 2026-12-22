@@ -76,7 +76,13 @@ class Posts:
         language: str | None = None,
         idempotency_key: str | None = None,
     ) -> PostWriteResult:
-        """Sends a post. With the `collapse_key` of an open post it updates that post instead."""
+        """Sends a post. With the `collapse_key` of an open post it updates that post instead.
+
+        `channel_id` may be left out when the key has a default channel or only one channel. `priority` is `low`,
+        `normal` or `urgent`: how loud the post is. `tone` is what it means, and never changes the delivery. `links`
+        are mappings with `url` and, if you like, `label`. `body` is data shown with the post: a text, or anything that
+        can be written as JSON. `expires_in` is for how many seconds the push may still be delivered.
+        """
         fields = _given(
             title=title,
             text=text,
@@ -126,11 +132,11 @@ class Posts:
         return page_of(Post, self._http.call("GET", "/v1/posts", query=query))
 
     def resolve(self, post_id: str) -> Post:
-        """Marks a post as resolved."""
+        """Closes a post as handled. An ask on it that is still pending is cancelled."""
         return object_of(Post, self._http.call("POST", f"/v1/posts/{_segment('post_id', post_id)}/resolve"))
 
     def retract(self, post_id: str) -> None:
-        """Takes a post back."""
+        """Takes a post back: it leaves every list. An ask on it that is still pending is cancelled."""
         self._http.call("DELETE", f"/v1/posts/{_segment('post_id', post_id)}")
 
 
@@ -163,7 +169,12 @@ class Asks:
         language: str | None = None,
         idempotency_key: str | None = None,
     ) -> Ask:
-        """Sends an ask and returns at once. `wait_for_answer` waits for its answer."""
+        """Sends an ask and returns at once. `wait_for_answer` waits for its answer.
+
+        Each of the `questions` is a mapping with a `key` and either `options`, each with a `key` and a `label`, or
+        `allow_text`. `expires_in` is for how many seconds it can be answered. `ref` and `metadata` are yours: they come
+        back unchanged. `test_outcome` is the answer that a test key gets.
+        """
         fields = _given(
             title=title,
             questions=questions,
@@ -205,7 +216,7 @@ class Asks:
         return page_of(Ask, self._http.call("GET", "/v1/asks", query=query))
 
     def cancel(self, ask_id: str) -> Ask:
-        """Cancels an ask that nobody has answered yet."""
+        """Cancels an ask that nobody has answered yet. Only the key that sent it can do this."""
         return object_of(Ask, self._http.call("DELETE", f"/v1/asks/{_segment('ask_id', ask_id)}"))
 
     def wait(self, ask_id: str) -> Ask:
@@ -258,7 +269,9 @@ class Asks:
     ) -> WaitResult:
         """Sends an ask and waits for its answer, for `timeout` seconds at most.
 
-        When the time runs out first, `end` of the result is `open` and the ask goes on.
+        The other arguments are those of `create`. When the time runs out first, `end` of the result is `open` and the
+        ask goes on. An `idempotency_key` that was used before gives the earlier ask and its answer, with `replayed`
+        true: use a new one for every decision.
         """
         seconds("timeout", timeout)  # before the ask is sent
         ask = self.create(
@@ -311,7 +324,10 @@ class Runs:
         step_label: str | None = None,
         idempotency_key: str | None = None,
     ) -> Run:
-        """Starts a run. When a run with this `run_key` is still going, it returns that one, with `replayed` true."""
+        """Starts a run. When a run with this `run_key` is still going, it returns that one, with `replayed` true.
+
+        `run_key` is your own ID of the run, such as `backup:2026-12-22`, and must not look like a UUID.
+        """
         fields = _given(
             run_key=run_key,
             title=title,
@@ -339,7 +355,7 @@ class Runs:
         text: str | None = None,
         progress: int | None = None,
     ) -> None:
-        """Reports how far a run is."""
+        """Reports how far a run is: by its steps, or by `progress` from 0 to 100."""
         fields = _given(
             step_index=step_index,
             step_count=step_count,
@@ -350,7 +366,7 @@ class Runs:
         self._http.call("PATCH", f"/v1/runs/{_segment('run', run)}", body=fields)
 
     def heartbeat(self, run: str) -> None:
-        """Says that a run is still going."""
+        """Says that a run is still going, so that it does not become `stale`."""
         self._http.call("PATCH", f"/v1/runs/{_segment('run', run)}", body={})
 
     def end(

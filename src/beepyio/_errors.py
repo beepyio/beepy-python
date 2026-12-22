@@ -52,3 +52,16 @@ class BeepyApiError(BeepyError):
 
     def __str__(self) -> str:
         return self.code
+
+
+class BeepyWebhookError(BeepyError):
+    """A webhook event did not pass the check: do not trust it, and answer the request with a `400`."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
+        """`missing_header`, `bad_timestamp`, `timestamp_out_of_tolerance`, `no_matching_signature`, `bad_secret` or
+        `bad_payload`."""
+
+    def __str__(self) -> str:
+        return f"the webhook check failed: {self.reason}"

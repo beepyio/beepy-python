@@ -3,7 +3,7 @@
 """The Beepy SDK for Python: posts and asks to yourself and your team in the Beepy mobile app."""
 
 from beepyio._client import Beepy
-from beepyio._errors import BeepyApiError, BeepyConfigError, BeepyError, BeepyNetworkError
+from beepyio._errors import BeepyApiError, BeepyConfigError, BeepyError, BeepyNetworkError, BeepyWebhookError
 from beepyio._models import (
     AnswerValue,
     Ask,
@@ -33,7 +33,9 @@ from beepyio._models import (
     Sender,
     UsageLine,
     WaitResult,
+    WebhookEvent,
 )
+from beepyio._webhook import Webhook
 
 __all__ = [
     "AnswerValue",
@@ -47,6 +49,7 @@ __all__ = [
     "BeepyConfigError",
     "BeepyError",
     "BeepyNetworkError",
+    "BeepyWebhookError",
     "BodySummary",
     "Channel",
     "FieldError",
@@ -69,4 +72,6 @@ __all__ = [
     "Sender",
     "UsageLine",
     "WaitResult",
+    "Webhook",
+    "WebhookEvent",
 ]

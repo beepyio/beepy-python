@@ -56,7 +56,7 @@ def test_a_good_address_is_taken(base_url: str) -> None:
 
 @pytest.mark.parametrize(
     "option",
-    [{"timeout": t} for t in (0, -1, math.nan, math.inf, "5", None, True)]
+    [{"timeout": t} for t in (0, -1, math.nan, math.inf, 10**400, "5", None, True)]
     + [{"max_tries": n} for n in (1.5, "3", None, True)]
     + [{"user_agent": u} for u in ("", "a\r\nX-Other: 1", "\u2603", 1)],
 )

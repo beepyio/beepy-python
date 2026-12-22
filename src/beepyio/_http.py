@@ -10,10 +10,10 @@ import errno
 import importlib
 import io
 import json
-import math
 import re
 import socket
 import ssl
+import sys
 import time
 import urllib.request
 from collections.abc import Callable, Mapping
@@ -335,7 +335,7 @@ def header_text(name: str, value: object) -> str:
 
 def seconds(name: str, value: object) -> float:
     """`value`, when it is a time limit."""
-    if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0 < value < math.inf:
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0 < value <= sys.float_info.max:
         raise BeepyConfigError(f"{name} must be a number of seconds above 0")
     return float(value)
 

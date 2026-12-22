@@ -35,7 +35,9 @@ class Beepy:
     ) -> None:
         """Makes a client.
 
-        `timeout` is the time limit of one call in seconds, and `max_tries` how often a call is tried in all.
+        `api_key` is an API key from the web dashboard. Keep it out of your code: `from_env` reads it from the
+        environment. `base_url` is the API address; only change it for tests. `timeout` is the time limit of one call in
+        seconds, and `max_tries` how often a call is tried in all.
         `user_agent` is a product token that stands in front of the SDK's own. `on_retry` hears every retry before its
         wait: the error, the wait in seconds, and the number of the next try.
         """
@@ -51,10 +53,15 @@ class Beepy:
         )
         self._http = http
         self.key = Key(http)
+        """The key itself: what it may do, and how to revoke it."""
         self.posts = Posts(http)
+        """Send, read, resolve and retract posts."""
         self.asks = Asks(http)
+        """Send asks and wait for their answers."""
         self.runs = Runs(http)
+        """Report the progress of a job."""
         self.channels = Channels(http)
+        """The channels this key reaches."""
 
     @classmethod
     def from_env(cls) -> Self:
@@ -74,8 +81,8 @@ class Beepy:
     ) -> RawResponse:
         """Calls any operation of the API, also one that has no method here, with the same key, errors and time limit.
 
-        `path` starts with `/v1/`. A `GET` and a `DELETE` are tried again like every other call, and any other method
-        only with an `idempotency_key`.
+        `path` starts with `/v1/`, `query` holds what stands behind the `?`, and `json` is the body. A `GET` and a
+        `DELETE` are tried again like every other call, and any other method only with an `idempotency_key`.
         """
         if not isinstance(method, str) or not re.fullmatch("[A-Z]+", method):
             raise BeepyConfigError("method must be an HTTP method in capital letters, such as GET")
