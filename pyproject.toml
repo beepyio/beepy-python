@@ -59,7 +59,7 @@ ignore = ["D105", "D107"]
 [tool.mypy]
 strict = true
 python_version = "3.11"
-files = ["src", "tests", "kit_driver"]
+files = ["src", "tests", "kit_driver", "scripts"]
 warn_unreachable = true
 
 [tool.pytest.ini_options]

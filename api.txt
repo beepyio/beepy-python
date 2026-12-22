@@ -1,0 +1,284 @@
+AnswerValue
+AnswerValue.options: list[str] | None
+AnswerValue.text: str | None
+Ask
+Ask.answer: AskAnswer | None
+Ask.approved(question: str = 'confirm', option: str = 'approve') -> bool
+Ask.callback_endpoint_id: str | None
+Ask.cancelled_at: str | None
+Ask.cancelled_by: str | None
+Ask.channel_id: str | None
+Ask.connection_id: str | None
+Ask.created_at: str
+Ask.dry_run: bool | None
+Ask.escalation: AskEscalation | None
+Ask.expires_at: str
+Ask.extra: dict[str, Any]
+Ask.id: str
+Ask.ignored_tags: list[IgnoredTag] | None
+Ask.kind: str
+Ask.metadata: dict[str, Any] | None
+Ask.post_id: str
+Ask.questions: list[AskQuestion]
+Ask.ref: str | None
+Ask.replayed: bool
+Ask.retry_after_s: int | None
+Ask.status: str
+Ask.tags: list[str]
+Ask.text: str | None
+Ask.title: str
+Ask.tone: str
+AskAnswer
+AskAnswer.answered_as: str | None
+AskAnswer.answered_at: str
+AskAnswer.answered_by: PersonName | None
+AskAnswer.answers: dict[str, AnswerValue]
+AskAnswer.source: str | None
+AskEscalation
+AskEscalation.escalated_at: str | None
+AskEscalation.stand_in_notified_at: str | None
+AskEscalation.stand_in_skipped_reason: str | None
+AskEscalation.step: str
+AskOption
+AskOption.description: str | None
+AskOption.key: str
+AskOption.label: str
+AskOption.recommended: bool | None
+AskQuestion
+AskQuestion.allow_text: bool | None
+AskQuestion.key: str
+AskQuestion.multi: bool | None
+AskQuestion.options: list[AskOption] | None
+AskQuestion.text: str | None
+Beepy(api_key: str, *, base_url: str = 'https://api.beepy.io', max_tries: int = 3, on_retry: Callable[[BeepyError, float, int], None] | None = None, timeout: float = 15.0, user_agent: str | None = None) -> None
+Beepy.asks.cancel(ask_id: str) -> Ask
+Beepy.asks.create(*, body: str | Mapping[str, Any] | Sequence[Any] | None = None, body_type: str | None = None, callback_endpoint_id: str | None = None, channel_id: str | None = None, event: str | None = None, expires_in: int | None = None, idempotency_key: str | None = None, kind: str | None = None, language: str | None = None, metadata: Mapping[str, Any] | None = None, priority: str | None = None, questions: Sequence[Mapping[str, Any]], ref: str | None = None, tags: Sequence[str] | None = None, test_outcome: Mapping[str, Any] | None = None, text: str | None = None, title: str, tone: str | None = None, url: str | None = None) -> Ask
+Beepy.asks.create_and_wait(*, body: str | Mapping[str, Any] | Sequence[Any] | None = None, body_type: str | None = None, callback_endpoint_id: str | None = None, channel_id: str | None = None, event: str | None = None, expires_in: int | None = None, idempotency_key: str | None = None, kind: str | None = None, language: str | None = None, metadata: Mapping[str, Any] | None = None, priority: str | None = None, questions: Sequence[Mapping[str, Any]], ref: str | None = None, tags: Sequence[str] | None = None, test_outcome: Mapping[str, Any] | None = None, text: str | None = None, timeout: float = 600.0, title: str, tone: str | None = None, url: str | None = None) -> WaitResult
+Beepy.asks.get(ask_id: str) -> Ask
+Beepy.asks.list(*, channel_id: str | None = None, cursor: str | None = None, limit: int | None = None, ref: str | None = None, status: str | None = None) -> Page[Ask]
+Beepy.asks.wait(ask_id: str) -> Ask
+Beepy.asks.wait_for_answer(ask: Ask | str, timeout: float = 600.0) -> WaitResult
+Beepy.channels.get(channel_id: str) -> Channel
+Beepy.channels.list(*, cursor: str | None = None, limit: int | None = None, type: str | None = None) -> Page[Channel]
+Beepy.from_env() -> Self
+Beepy.key.get() -> KeyInfo
+Beepy.key.revoke() -> None
+Beepy.posts.create(*, body: str | Mapping[str, Any] | Sequence[Any] | None = None, body_type: str | None = None, channel_id: str | None = None, collapse_key: str | None = None, event: str | None = None, expires_in: int | None = None, idempotency_key: str | None = None, language: str | None = None, links: Sequence[Mapping[str, Any]] | None = None, priority: str | None = None, tags: Sequence[str] | None = None, text: str | None = None, title: str, tone: str | None = None, url: str | None = None) -> PostWriteResult
+Beepy.posts.get(post_id: str) -> Post
+Beepy.posts.list(*, channel_id: str | None = None, collapse_key: str | None = None, cursor: str | None = None, limit: int | None = None, sender: str | None = None, status: str | None = None, tag: Sequence[str] | None = None, tone: str | None = None) -> Page[Post]
+Beepy.posts.resolve(post_id: str) -> Post
+Beepy.posts.retract(post_id: str) -> None
+Beepy.request(method: str, path: str, query: Mapping[str, Any] | None = None, json: Any = None, idempotency_key: str | None = None) -> RawResponse
+Beepy.runs.end(run: str, *, body: str | Mapping[str, Any] | Sequence[Any] | None = None, body_type: str | None = None, idempotency_key: str | None = None, language: str | None = None, result: str, text: str | None = None, url: str | None = None) -> Run
+Beepy.runs.get(run: str) -> Run
+Beepy.runs.heartbeat(run: str) -> None
+Beepy.runs.start(*, channel_id: str | None = None, idempotency_key: str | None = None, priority: str | None = None, run_key: str, step_count: int | None = None, step_label: str | None = None, text: str | None = None, title: str, url: str | None = None) -> Run
+Beepy.runs.update(run: str, *, progress: int | None = None, step_count: int | None = None, step_index: int | None = None, step_label: str | None = None, text: str | None = None) -> None
+BeepyApiError(BeepyError)
+BeepyApiError.code: str
+BeepyApiError.problem: Problem | None
+BeepyApiError.request_id: str | None
+BeepyApiError.retry_after_s: int | None
+BeepyApiError.status: int
+BeepyConfigError(BeepyError, ValueError)
+BeepyError(Exception)
+BeepyNetworkError(BeepyError)
+BeepyNetworkError.reason: str
+BeepyNetworkError.url: str
+BodySummary
+BodySummary.bytes: int
+BodySummary.invalid: bool | None
+BodySummary.keys: int | None
+BodySummary.language: str | None
+BodySummary.lines: int | None
+BodySummary.rows: int | None
+BodySummary.type: str
+Channel
+Channel.code: str
+Channel.created_at: str
+Channel.description: str | None
+Channel.extra: dict[str, Any]
+Channel.id: str
+Channel.name: str
+Channel.paused: Pause | None
+Channel.recipients: str
+Channel.type: str
+FieldError
+FieldError.code: str
+FieldError.field: str
+FieldError.message: str
+IgnoredTag
+IgnoredTag.reason: str
+IgnoredTag.tag: str | None
+KeyApp
+KeyApp.id: str
+KeyApp.mode: str
+KeyApp.name: str
+KeyApp.status: str
+KeyChannel
+KeyChannel.id: str
+KeyChannel.name: str
+KeyInfo
+KeyInfo.app: KeyApp | None
+KeyInfo.channel_access: str | None
+KeyInfo.channels: list[KeyChannel] | None
+KeyInfo.default_channel: KeyChannel | None
+KeyInfo.expires_at: str | None
+KeyInfo.extra: dict[str, Any]
+KeyInfo.id: str
+KeyInfo.kind: str
+KeyInfo.last4: str
+KeyInfo.maker: KeyMaker | None
+KeyInfo.mode: str | None
+KeyInfo.name: str
+KeyInfo.origin: str | None
+KeyInfo.prefix: str
+KeyInfo.rate_limit_per_minute: int | None
+KeyInfo.reached_channels: list[KeyReachedChannel] | None
+KeyInfo.reached_count: int | None
+KeyInfo.scopes: list[str]
+KeyInfo.usage: list[UsageLine] | None
+KeyInfo.workspace: KeyWorkspace | None
+KeyMaker
+KeyMaker.email: str | None
+KeyMaker.id: str
+KeyMaker.name: str | None
+KeyReachedChannel
+KeyReachedChannel.default: bool
+KeyReachedChannel.id: str
+KeyReachedChannel.name: str
+KeyReachedChannel.recipients: str
+KeyWorkspace
+KeyWorkspace.id: str
+KeyWorkspace.name: str
+KeyWorkspace.plan_key: str | None
+Page
+Page.data: list[T]
+Page.extra: dict[str, Any]
+Page.next_cursor: str | None
+Pause
+Pause.at: str
+Pause.reason: str
+Pause.until: str | None
+PersonName
+PersonName.first_name: str
+PersonName.last_name: str
+PersonName.user_id: str | None
+Post
+Post.ask_id: str | None
+Post.body_summary: BodySummary | None
+Post.channel_id: str | None
+Post.collapse_key: str | None
+Post.connection_id: str | None
+Post.created_at: str
+Post.dry_run: bool | None
+Post.event: str | None
+Post.expires_at: str
+Post.extra: dict[str, Any]
+Post.id: str
+Post.is_test: bool | None
+Post.links: list[PostLink]
+Post.priority: str
+Post.resolved_at: str | None
+Post.resolved_by: Sender | None
+Post.revision: int
+Post.run_id: str | None
+Post.sender: Sender
+Post.status: str
+Post.tags: list[str]
+Post.text: str | None
+Post.title: str
+Post.tone: str
+Post.updated_at: str
+Post.url: str | None
+PostLink
+PostLink.file_name: str | None
+PostLink.host: str
+PostLink.kind: str
+PostLink.label: str | None
+PostLink.url: str
+PostWriteResult
+PostWriteResult.ask_id: str | None
+PostWriteResult.body_summary: BodySummary | None
+PostWriteResult.channel_id: str | None
+PostWriteResult.collapse_key: str | None
+PostWriteResult.connection_id: str | None
+PostWriteResult.created_at: str
+PostWriteResult.dry_run: bool | None
+PostWriteResult.event: str | None
+PostWriteResult.expires_at: str
+PostWriteResult.extra: dict[str, Any]
+PostWriteResult.id: str
+PostWriteResult.ignored_tags: list[IgnoredTag]
+PostWriteResult.is_test: bool | None
+PostWriteResult.links: list[PostLink]
+PostWriteResult.outcome: str
+PostWriteResult.priority: str
+PostWriteResult.priority_applied: str | None
+PostWriteResult.replayed: bool
+PostWriteResult.resolved_at: str | None
+PostWriteResult.resolved_by: Sender | None
+PostWriteResult.revision: int
+PostWriteResult.run_id: str | None
+PostWriteResult.sender: Sender
+PostWriteResult.status: str
+PostWriteResult.tags: list[str]
+PostWriteResult.text: str | None
+PostWriteResult.title: str
+PostWriteResult.tone: str
+PostWriteResult.updated_at: str
+PostWriteResult.url: str | None
+Problem
+Problem.ask: Ask | None
+Problem.code: str
+Problem.detail: str | None
+Problem.errors: list[FieldError] | None
+Problem.extra: dict[str, Any]
+Problem.limit: int | None
+Problem.limit_key: str | None
+Problem.request_id: str
+Problem.resets_at: str | None
+Problem.retry_after_s: int | None
+Problem.scope: str | None
+Problem.status: int
+Problem.surface: str | None
+Problem.title: str
+Problem.type: str
+Problem.used: int | None
+RawResponse
+RawResponse.headers: dict[str, str]
+RawResponse.json: Any
+RawResponse.status: int
+Run
+Run.channel_id: str
+Run.dry_run: bool | None
+Run.ended_at: str | None
+Run.extra: dict[str, Any]
+Run.id: str
+Run.last_update_at: str | None
+Run.post_id: str
+Run.progress: int | None
+Run.replayed: bool
+Run.result_text: str | None
+Run.run_key: str
+Run.seq: int
+Run.started_at: str
+Run.status: str
+Run.step_count: int | None
+Run.step_index: int | None
+Run.step_label: str | None
+Run.title: str
+Sender
+Sender.id: str | None
+Sender.name: str
+Sender.type: str
+UsageLine
+UsageLine.limit: int | None
+UsageLine.limit_key: str
+UsageLine.resets_at: str | None
+UsageLine.used: int
+WaitResult
+WaitResult.approved(question: str = 'confirm', option: str = 'approve') -> bool
+WaitResult.ask: Ask
+WaitResult.end: str
+WaitResult.replayed: bool

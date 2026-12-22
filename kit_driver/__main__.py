@@ -11,10 +11,19 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from beepyio import Beepy, BeepyApiError, BeepyConfigError, BeepyError, BeepyNetworkError
+from beepyio import (
+    Ask,
+    Beepy,
+    BeepyApiError,
+    BeepyConfigError,
+    BeepyError,
+    BeepyNetworkError,
+    RawResponse,
+    WaitResult,
+)
+from beepyio._models import read
 from beepyio._version import __version__
 
-_PATH_ARGUMENTS = ("post_id", "ask_id", "run", "channel_id")
 _CLIENT_OPTIONS = {"timeout_s": "timeout", "max_tries": "max_tries", "user_agent": "user_agent"}
 _NOT_THE_APIS = ("extra", "replayed")
 
@@ -23,15 +32,37 @@ class DriverError(Exception):
     """The driver could not do its work; never the SDK's doing."""
 
 
-def _access() -> dict[str, list[str]]:
-    """The way to the method of each op, as the kit names it."""
+class _Clock:
+    """The time of the kit. It moves only when the SDK sleeps."""
+
+    def __init__(self, kit_url: str, now_ms: float) -> None:
+        self._url = f"{kit_url}/__kit/sleep"
+        self._now_ms = now_ms
+
+    def now(self) -> float:
+        return self._now_ms / 1000
+
+    def sleep(self, seconds: float) -> None:
+        request = urllib.request.Request(  # noqa: S310  the kit's own address
+            self._url, json.dumps({"s": seconds}).encode(), {"Content-Type": "application/json"}
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=5) as answer:  # noqa: S310
+                self._now_ms = json.load(answer)["now_ms"]
+        except OSError as error:
+            raise DriverError(f"the kit's sleep failed: {error}") from error
+
+
+def _ops() -> dict[str, dict[str, Any]]:
+    """Every op as the kit describes it, by its name."""
     interface = json.loads(Path(os.environ["BEEPY_KIT_DIR"], "interface", "interface.json").read_text("utf-8"))
-    return {op["op"]: op["names"]["python"]["access"] for op in interface["ops"] if "on" not in op}
+    return {op["op"]: op for op in interface["ops"]}
 
 
-def _method(client: Beepy, access: list[str]) -> Callable[..., Any] | None:
-    found: Any = client
-    for name in access:
+def _method(start: object, op: dict[str, Any]) -> Callable[..., Any] | None:
+    """The method of an op, by the way to it that the kit names."""
+    found: Any = start
+    for name in op["names"]["python"]["access"]:
         found = getattr(found, name, None)
     return found if callable(found) else None
 
@@ -42,6 +73,9 @@ def _written(value: object) -> Any:
         return [_written(item) for item in value]
     if isinstance(value, dict):
         return {name: _written(item) for name, item in value.items()}
+    if isinstance(value, RawResponse):
+        headers = {name.lower(): text for name, text in value.headers.items()}
+        return {"status": value.status, "headers": headers, "json": value.json}
     if not dataclasses.is_dataclass(value):
         return value
     fields = {
@@ -70,29 +104,31 @@ def _error(error: Exception) -> dict[str, Any]:
             return {"type": "driver", "message": f"{type(error).__name__}: {error}"}
 
 
-def _kit_sleep(kit_url: str) -> Callable[[float], None]:
-    def sleep(seconds: float) -> None:
-        request = urllib.request.Request(  # noqa: S310  the kit's own address
-            f"{kit_url}/__kit/sleep", json.dumps({"s": seconds}).encode(), {"Content-Type": "application/json"}
-        )
-        try:
-            with urllib.request.urlopen(request, timeout=5) as answer:  # noqa: S310
-                answer.read()
-        except OSError as error:
-            raise DriverError(f"the kit's sleep failed: {error}") from error
-
-    return sleep
-
-
-def _arguments(args: dict[str, Any]) -> tuple[list[Any], dict[str, Any]]:
+def _arguments(op: dict[str, Any], args: dict[str, Any]) -> tuple[list[Any], dict[str, Any]]:
     """The positional and the keyword arguments of the method."""
-    rest = dict(args)
-    first = [rest.pop(name) for name in _PATH_ARGUMENTS if name in rest]
-    named = {**rest.pop("body", {}), **rest.pop("query", {})}
-    return first, named | rest
+    named = {"timeout" if name == "timeout_s" else name: value for name, value in args.items()}
+    first = []
+    for argument in op["arguments"]:
+        if argument["name"] not in named:
+            continue
+        if argument["in"] == "path":
+            first.append(named.pop(argument["name"]))
+        elif argument["in"] in ("body", "query"):
+            named |= named.pop(argument["name"])
+    return first, named
 
 
-def _call(message: dict[str, Any], access: dict[str, list[str]]) -> dict[str, Any]:
+def _started_with(client: Beepy, args: dict[str, Any]) -> object:
+    """What the method is on: the ask or the result that the kit gives, else the client."""
+    if "ask" in args:
+        return read(Ask, args.pop("ask"))
+    if "result" in args:
+        result = args.pop("result")
+        return WaitResult(ask=read(Ask, result["ask"]), end=result["end"])
+    return client
+
+
+def _call(message: dict[str, Any], ops: dict[str, dict[str, Any]]) -> dict[str, Any]:
     retries: list[dict[str, Any]] = []
 
     def on_retry(error: BeepyError, wait_s: float, next_try: int) -> None:
@@ -103,11 +139,13 @@ def _call(message: dict[str, Any], access: dict[str, list[str]]) -> dict[str, An
         given = message["client"]
         options = {name: given[key] for key, name in _CLIENT_OPTIONS.items() if key in given}
         client = Beepy(given["api_key"], base_url=message["base_url"], on_retry=on_retry, **options)
-        client._http.sleep = _kit_sleep(message["kit_url"])
-        method = _method(client, access.get(message["op"], ["no such op"]))
+        clock = _Clock(message["kit_url"], message["now_ms"])
+        client._http.sleep, client._http.now = clock.sleep, clock.now
+        op, args = ops[message["op"]], dict(message["args"])
+        method = _method(_started_with(client, args), op)
         if method is None:
             raise DriverError(f"no op {message['op']}")
-        first, named = _arguments(message["args"])
+        first, named = _arguments(op, args)
         result = method(*first, **named)
     except Exception as error:
         problem = error.problem if isinstance(error, BeepyApiError) else None
@@ -118,22 +156,24 @@ def _call(message: dict[str, Any], access: dict[str, list[str]]) -> dict[str, An
             "retries": retries,
         }
     replayed = {"replayed": result.replayed} if hasattr(result, "replayed") else {}
-    extra_keys = list(getattr(result, "extra", {}))
+    extra_keys = list(getattr(result.ask if isinstance(result, WaitResult) else result, "extra", {}))
     return {"ok": True, "result": _written(result), **replayed, "extra_keys": extra_keys, "retries": retries}
 
 
-def _hello(access: dict[str, list[str]]) -> dict[str, Any]:
-    client = Beepy("bpy_test_example")
-    ops = [op for op, way in access.items() if _method(client, way) is not None]
-    return {"sdk": "python", "version": __version__, "protocol": 1, "ops": ops}
+def _hello(ops: dict[str, dict[str, Any]]) -> dict[str, Any]:
+    client, on = Beepy("bpy_test_example"), {"Ask": Ask, "WaitResult": WaitResult}
+    built = [
+        name for name, op in ops.items() if all(_method(on.get(start, client), op) for start in op.get("on", ["Beepy"]))
+    ]
+    return {"sdk": "python", "version": __version__, "protocol": 1, "ops": built}
 
 
 def main() -> None:
     """Answers every line of standard input with one line."""
-    access = _access()
+    ops = _ops()
     for line in sys.stdin:
         message = json.loads(line)
-        answer = _hello(access) if message["cmd"] == "hello" else {"id": message["id"], **_call(message, access)}
+        answer = _hello(ops) if message["cmd"] == "hello" else {"id": message["id"], **_call(message, ops)}
         sys.stdout.write(json.dumps(answer) + "\n")
         sys.stdout.flush()
 

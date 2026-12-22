@@ -9,8 +9,19 @@ from typing import Any
 
 import pytest
 
-from beepyio import Ask, BeepyApiError, BeepyNetworkError, Post, PostWriteResult, Sender
-from beepyio._models import read, read_page
+from beepyio import (
+    Ask,
+    BeepyApiError,
+    BeepyNetworkError,
+    Channel,
+    KeyInfo,
+    Post,
+    PostWriteResult,
+    Problem,
+    Run,
+    Sender,
+)
+from beepyio._models import WrongTypeError, read, read_page
 
 
 def test_an_empty_object_reads_as_empty_values() -> None:
@@ -21,14 +32,55 @@ def test_an_empty_object_reads_as_empty_values() -> None:
     assert (post.replayed, post.extra) == (False, {})
 
 
+FIELDS = [(model, f.name) for model in (Ask, Channel, KeyInfo, PostWriteResult, Run) for f in dataclasses.fields(model)]
+
+
+@pytest.mark.parametrize(("model", "name"), [(m, n) for m, n in FIELDS if n not in ("extra", "replayed")])
+def test_a_field_of_another_type_is_an_error(model: type[Any], name: str) -> None:
+    with pytest.raises(WrongTypeError):
+        read(model, {name: 1.5})
+    read(model, {name: None})
+
+
+@pytest.mark.parametrize(
+    ("model", "data"),
+    [
+        (Ask, {"answer": {"answers": {"confirm": {"options": ["approve", 7]}}}}),
+        (Ask, {"answer": {"answers": {"confirm": {"options": ["approve", None]}}}}),
+        (Ask, {"answer": {"answers": {"confirm": "approve"}}}),
+        (Ask, {"questions": [{"key": "confirm", "multi": 1}]}),
+        (Post, {"revision": True}),
+        (Post, {"links": [None]}),
+    ],
+)
+def test_a_wrong_type_deep_inside_is_an_error(model: type[Any], data: dict[str, Any]) -> None:
+    with pytest.raises(WrongTypeError):
+        read(model, data)
+
+
+@pytest.mark.parametrize("data", [{"data": {}}, {"data": [7]}, {"data": [{"id": 7}]}, {"next_cursor": 7}])
+def test_a_wrong_type_in_a_page_is_an_error(data: dict[str, Any]) -> None:
+    with pytest.raises(WrongTypeError):
+        read_page(Post, data)
+
+
 @pytest.mark.parametrize("wrong", [7, "text", [None, 1], {"a": 1}, True, 1.5])
-def test_a_value_of_another_type_is_no_error(wrong: Any) -> None:
-    ask = read(Ask, {f.name: wrong for f in dataclasses.fields(Ask)})
-    assert isinstance(ask.title, str)
+def test_a_wrong_type_in_a_problem_is_passed_over(wrong: Any) -> None:
+    problem = read(Problem, {f.name: wrong for f in dataclasses.fields(Problem)}, strict=False)
+    assert isinstance(problem.title, str)
+    assert problem.errors is None
+    ask = read(Ask, {f.name: wrong for f in dataclasses.fields(Ask)}, strict=False)
     assert isinstance(ask.questions, list)
-    assert ask.answer is None or isinstance(ask.answer.answers, dict)
-    assert ask.replayed is False
-    assert read_page(Post, {"data": wrong, "next_cursor": wrong}).data == []
+    assert ask.answer is None or ask.answer.answers == {}
+
+
+@pytest.mark.parametrize("other", [7, None])
+def test_an_answer_that_cannot_be_read_in_full_is_no_approval(other: Any) -> None:
+    ask = {"status": "answered", "answer": {"answers": {"confirm": {"options": ["approve", other]}}}}
+    problem = read(Problem, {"ask": ask}, strict=False)
+    assert problem.ask is not None
+    assert problem.ask.status == "answered"
+    assert not problem.ask.approved()
 
 
 def test_an_api_field_with_a_name_of_ours_lands_in_extra() -> None:

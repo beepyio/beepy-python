@@ -105,7 +105,7 @@ def test_a_body_that_is_no_json_is_refused(body: Any) -> None:
         Beepy(KEY).posts.create(title="Deploy finished", body=body)
 
 
-@pytest.mark.parametrize("post_id", ["", None, 7, "\ud800"])
+@pytest.mark.parametrize("post_id", ["", None, 7, "\ud800", ".", ".."])
 def test_an_id_that_is_no_text_is_refused(post_id: Any) -> None:
     with pytest.raises(BeepyConfigError, match="post_id"):
         Beepy(KEY).posts.get(post_id)
