@@ -153,11 +153,15 @@ def _tls_context() -> ssl.SSLContext:
     return context
 
 
-def _opener() -> urllib.request.OpenerDirector:
-    """Knows HTTP, HTTPS and the platform's proxies. Redirects, cookies, files and FTP have no handler here."""
+def _opener(*, proxies: bool) -> urllib.request.OpenerDirector:
+    """Knows HTTP, HTTPS and, with `proxies`, the proxies of the platform. Redirects and cookies have no handler."""
     opener = urllib.request.OpenerDirector()
     opener.addheaders = []
-    for handler in (urllib.request.ProxyHandler(), _HTTPHandler(), _HTTPSHandler(_tls_context())):
+    for handler in (
+        urllib.request.ProxyHandler(None if proxies else {}),
+        _HTTPHandler(),
+        _HTTPSHandler(_tls_context()),
+    ):
         opener.add_handler(handler)
     return opener
 
@@ -194,10 +198,10 @@ class Transport:
     The key is added here, straight into the request: a crash report that lists the variables of each frame has no key.
     """
 
-    def __init__(self, origin: str, api_key: str) -> None:
+    def __init__(self, origin: str, api_key: str, *, proxies: bool) -> None:
         self._origin = origin
         self._api_key = api_key
-        self._opener = _opener()
+        self._opener = _opener(proxies=proxies)
 
     def exchange(self, method: str, url: str, headers: Mapping[str, str], body: bytes | None, timeout: float) -> Answer:
         """One request and its answer, or a `BeepyNetworkError`."""
@@ -227,6 +231,7 @@ class Http:
         api_key: str,
         base_url: str,
         origin: str,
+        proxies: bool,
         user_agent: str,
         timeout: float,
         max_tries: int,
@@ -237,7 +242,7 @@ class Http:
         self._timeout = timeout
         self._max_tries = max_tries
         self._on_retry = on_retry
-        self._transport = Transport(origin, api_key)
+        self._transport = Transport(origin, api_key, proxies=proxies)
         # A test puts its own in the place of these two.
         self.sleep: Callable[[float], None] = time.sleep
         self.now: Callable[[], float] = time.monotonic

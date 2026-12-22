@@ -143,3 +143,20 @@ def test_only_a_whole_number_is_a_retry_after(serve: Serve, header: str, waits: 
         Beepy(KEY, base_url=serve(lambda connection, _: connection.sendall(answer)), max_tries=1).key.get()
     assert caught.value.code == "http_503"
     assert caught.value.retry_after_s == waits
+
+
+@pytest.mark.parametrize("host", ["127.0.0.1", "localhost", "LOCALHOST", "[::1]"])
+@pytest.mark.parametrize("scheme", ["http", "https"])
+def test_no_proxy_hears_of_a_call_to_this_computer(
+    serve: Serve, monkeypatch: pytest.MonkeyPatch, scheme: str, host: str
+) -> None:
+    seen: list[bytes] = []
+    proxy = serve(lambda _connection, request: seen.append(request))
+    for name in ("no_proxy", "NO_PROXY"):
+        monkeypatch.delenv(name, raising=False)
+    for name in ("http_proxy", "https_proxy", "all_proxy", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"):
+        monkeypatch.setenv(name, proxy)
+    with socket.create_server(("127.0.0.1", 0)) as closed:
+        port = closed.getsockname()[1]
+    assert reason_of(f"{scheme}://{host}:{port}") == "ECONNREFUSED"
+    assert seen == []

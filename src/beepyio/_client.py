@@ -46,6 +46,7 @@ class Beepy:
             api_key=_checked_key(api_key),
             base_url=self._base_url,
             origin=origin,
+            proxies=urlsplit(origin).hostname not in _THIS_COMPUTER,  # one could read the key: it may be plain HTTP
             user_agent=_USER_AGENT if user_agent is None else f"{header_text('user_agent', user_agent)} {_USER_AGENT}",
             timeout=seconds("timeout", timeout),
             max_tries=_checked_tries(max_tries),
