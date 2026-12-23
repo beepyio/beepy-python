@@ -15,6 +15,7 @@ import socket
 import ssl
 import sys
 import time
+import traceback
 import urllib.request
 from collections.abc import Callable, Coroutine, Mapping
 from contextlib import suppress
@@ -126,6 +127,8 @@ class _HTTPConnection(HTTPConnection):
                 failure = error
                 if sock is not None:
                     sock.close()
+                if _from_signal_handler(error) is not None:
+                    raise
             else:
                 return sock
         raise failure
@@ -197,6 +200,25 @@ def _opener(*, proxies: bool) -> urllib.request.OpenerDirector:
     ):
         opener.add_handler(handler)
     return opener
+
+
+def _from_signal_handler(error: BaseException) -> BaseException | None:
+    """The error that a signal handler of the program raised, such as one that ends a job after some time.
+
+    Its class does not tell: a `TimeoutError` may be the network's. But only a handler is given the frame that it
+    interrupted, which is the one before its own.
+    """
+    if isinstance(error, URLError) and isinstance(error.reason, BaseException):
+        error = error.reason
+    before = None
+    for frame, _ in traceback.walk_tb(error.__traceback__):
+        if before is not None:
+            for value in frame.f_locals.values():
+                # A handler that takes `*args` has it in a tuple. No `==`, which could be the program's own code.
+                if any(item is before for item in (value if type(value) is tuple else (value,))):
+                    return error
+        before = frame
+    return None
 
 
 def _reason_of(error: BaseException) -> str:
@@ -287,13 +309,14 @@ class Transport:
                     return _answer_of(response)
             reason = "redirect"
         except (OSError, HTTPException, ValueError) as error:  # the last one for a length that is no number
+            interruption = _from_signal_handler(error)
             reason = _reason_of(error)
         except BaseException as error:  # Ctrl+C, or the time limit of a job
-            interruption = error.with_traceback(None)
-            interruption.__context__ = None
+            interruption = error
         # Raised out here so that the error does not lead back to frames of urllib that hold the key.
         if interruption is not None:
-            raise interruption
+            interruption.__context__ = None
+            raise interruption.with_traceback(None)
         raise BeepyNetworkError(self.origin, reason)
 
 

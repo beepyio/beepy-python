@@ -115,6 +115,8 @@ def test_an_error_leads_to_no_frame_of_urllib(serve: Serve) -> None:
     assert error.__cause__ is None
     assert error.__context__ is None
     assert not [f for f in traceback.extract_tb(error.__traceback__) if "urllib" in f.filename]
+    kept = [value for frame, _ in traceback.walk_tb(error.__traceback__) for value in frame.f_locals.values()]
+    assert not [value for value in kept if isinstance(value, Exception) and value is not error]
 
 
 class JobTimeLimit(BaseException):

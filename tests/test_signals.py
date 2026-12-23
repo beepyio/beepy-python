@@ -1,0 +1,182 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Joystery Ltd
+"""A script's own time limit, made with `signal`: it ends a call at once, whatever error its handler raises."""
+
+import signal
+import socket
+import time
+from collections.abc import Callable, Iterator
+from functools import partial
+from typing import Any
+
+import pytest
+
+from beepyio import Beepy, BeepyNetworkError
+from tests.conftest import Serve, http, in_turn
+
+pytestmark = pytest.mark.skipif(not hasattr(signal, "setitimer"), reason="this platform has no alarm")
+
+KEY = "bpy_test_example"
+SOON = 0.2
+
+
+@pytest.fixture
+def alarm() -> Iterator[Callable[[Any, float], None]]:
+    """`alarm(handler, seconds)` calls the handler once, after that time."""
+    before = signal.getsignal(signal.SIGALRM)
+
+    def start(handler: Any, seconds: float) -> None:
+        signal.signal(signal.SIGALRM, handler)
+        signal.setitimer(signal.ITIMER_REAL, seconds)
+
+    yield start
+    signal.setitimer(signal.ITIMER_REAL, 0)
+    signal.signal(signal.SIGALRM, before)
+
+
+Alarm = Callable[[Any, float], None]
+
+
+def raising(error: BaseException) -> Callable[..., None]:
+    def handler(_signal: int, _frame: object) -> None:
+        raise error
+
+    return handler
+
+
+def silent(seen: list[bytes], begin: bytes = b"") -> Callable[[socket.socket, bytes], None]:
+    """A server that notes each request, sends `begin` and then nothing."""
+
+    def handler(connection: socket.socket, request: bytes) -> None:
+        seen.append(request)
+        connection.sendall(begin)
+        time.sleep(3)
+
+    return handler
+
+
+@pytest.mark.parametrize("error", [TimeoutError("mine"), TimeoutError(), OSError("mine"), ValueError("mine")], ids=repr)
+@pytest.mark.parametrize("begin", [b"", b"HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\n{"], ids=["head", "body"])
+def test_the_error_of_a_handler_ends_the_call(serve: Serve, alarm: Alarm, begin: bytes, error: Exception) -> None:
+    seen: list[bytes] = []
+    client = Beepy(KEY, base_url=serve(silent(seen, begin)))
+    began = time.monotonic()
+    alarm(raising(error), SOON)
+    with pytest.raises(type(error)) as caught:
+        client.posts.create(title="T")
+    assert caught.value is error
+    assert time.monotonic() - began < SOON + 0.5
+    assert len(seen) == 1
+    assert error.__context__ is None
+
+
+def test_it_ends_a_wait(serve: Serve, alarm: Alarm) -> None:
+    seen: list[bytes] = []
+    client = Beepy(KEY, base_url=serve(silent(seen)))
+    alarm(raising(TimeoutError("mine")), SOON)
+    with pytest.raises(TimeoutError, match="mine"):
+        client.asks.wait_for_answer("ask_1", 5)
+    assert len(seen) == 1
+
+
+def test_it_ends_a_tls_handshake(serve: Serve, alarm: Alarm) -> None:
+    client = Beepy(KEY, base_url=serve(silent([])).replace("http:", "https:"))
+    alarm(raising(TimeoutError("mine")), SOON)
+    with pytest.raises(TimeoutError, match="mine"):
+        client.key.get()
+
+
+def test_it_ends_a_request_that_nobody_reads(serve: Serve, alarm: Alarm) -> None:
+    client = Beepy(KEY, base_url=serve(silent([])))
+    alarm(raising(TimeoutError("mine")), SOON)
+    with pytest.raises(TimeoutError, match="mine"):
+        client.posts.create(title="Large", body="a" * 20_000_000)
+
+
+def test_it_leaves_the_other_addresses_alone(alarm: Alarm, monkeypatch: pytest.MonkeyPatch) -> None:
+    tried: list[int] = []
+
+    class Socket(socket.socket):
+        def connect(self, address: Any) -> None:
+            tried.append(address[1])
+            time.sleep(self.gettimeout() or 0)
+            raise TimeoutError("timed out")
+
+    def addresses(*_: object, **__: object) -> list[Any]:
+        return [(socket.AF_INET, socket.SOCK_STREAM, 0, "", ("127.0.0.1", port)) for port in (1, 2)]
+
+    monkeypatch.setattr(socket, "getaddrinfo", addresses)
+    monkeypatch.setattr(socket, "socket", Socket)
+    alarm(raising(TimeoutError("mine")), SOON)
+    with pytest.raises(TimeoutError, match="mine"):
+        Beepy(KEY, base_url="http://localhost", timeout=2).key.get()
+    assert tried == [1]
+
+
+class Limit:
+    """Handlers of other kinds than a plain function."""
+
+    def method(self, _signal: int, _frame: object) -> None:
+        self.end()
+
+    def __call__(self, *_: object) -> None:
+        self.end()
+
+    def end(self) -> None:
+        raise TimeoutError("mine")
+
+    def once(self, number: int, _frame: object) -> None:
+        signal.signal(number, signal.SIG_DFL)
+        self.end()
+
+    def named(self, _name: str, _signal: int, _frame: object) -> None:
+        self.end()
+
+
+@pytest.mark.parametrize(
+    "handler", [Limit().method, Limit(), Limit().once, partial(Limit().named, "job"), lambda *_: Limit().end()]
+)
+def test_any_kind_of_handler(serve: Serve, alarm: Alarm, handler: Any) -> None:
+    seen: list[bytes] = []
+    client = Beepy(KEY, base_url=serve(silent(seen)))
+    alarm(handler, SOON)
+    with pytest.raises(TimeoutError, match="mine"):
+        client.key.get()
+    assert len(seen) == 1
+
+
+@pytest.mark.parametrize("after", [-0.02, -0.005, -0.001, 0, 0.001, 0.005, 0.02])
+def test_it_ends_the_call_close_to_the_limit_of_the_client(serve: Serve, alarm: Alarm, after: float) -> None:
+    client = Beepy(KEY, base_url=serve(silent([])), timeout=SOON)
+    began = time.monotonic()
+    alarm(raising(TimeoutError("mine")), SOON + after)
+    with pytest.raises(TimeoutError, match="mine"):
+        client.key.get()
+    assert time.monotonic() - began < SOON + 0.5
+
+
+def test_the_limit_of_the_client_is_still_a_network_error(serve: Serve, alarm: Alarm) -> None:
+    seen: list[bytes] = []
+    rang: list[int] = []
+    failures: list[object] = []
+    client = Beepy(
+        KEY, base_url=serve(silent(seen)), timeout=SOON, max_tries=2, on_retry=lambda error, *_: failures.append(error)
+    )
+    alarm(lambda number, _frame: rang.append(number), SOON / 2)  # a handler that raises nothing
+    with pytest.raises(BeepyNetworkError) as caught:
+        client.key.get()
+    assert caught.value.reason == "timeout"
+    assert [type(error) for error in failures] == [BeepyNetworkError]
+    assert (len(seen), len(rang)) == (2, 1)
+
+
+def test_a_call_goes_on_after_a_handler_that_raises_nothing(serve: Serve, alarm: Alarm) -> None:
+    _, handler = in_turn(http(200, {"id": "k1"}))
+
+    def slow(connection: socket.socket, request: bytes) -> None:
+        time.sleep(SOON * 2)
+        handler(connection, request)
+
+    client = Beepy(KEY, base_url=serve(slow), max_tries=1)
+    alarm(lambda *_: None, SOON)
+    assert client.key.get().id == "k1"
