@@ -10,21 +10,6 @@
   Send posts and asks to yourself and your team in the Beepy mobile app.
 </p>
 
-<!-- NOT RELEASED YET. At 0.1.0: delete from this line to the line "AT 0.1.0:", both included, and the closing mark after the links. -->
-<p align="center">
-  <a href="https://github.com/beepyio/beepy-python/blob/main/LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-545B65?style=flat-square&labelColor=13253D"></a>
-</p>
-
-<p align="center">
-  <a href="https://docs.beepy.io/api">API reference</a> ·
-  <a href="https://app.beepy.io">Web dashboard</a> ·
-  <a href="https://beepy.io/support">Support</a>
-</p>
-
-> **Not released yet.** The Beepy SDK for Python is in development and there is no package to install. Until then, use the
-> [Beepy API](https://docs.beepy.io/api) directly.
-
-<!-- AT 0.1.0:
 <p align="center">
   <a href="https://pypi.org/project/beepyio/"><img alt="pypi version" src="https://img.shields.io/pypi/v/beepyio?label=pypi&color=264D83&style=flat-square&labelColor=13253D"></a>
   <a href="https://github.com/beepyio/beepy-python/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/beepyio/beepy-python/actions/workflows/ci.yml/badge.svg?branch=main"></a>
@@ -37,7 +22,6 @@
   <a href="https://app.beepy.io">Web dashboard</a> ·
   <a href="https://beepy.io/support">Support</a>
 </p>
--->
 
 <p align="center">
   <picture>
