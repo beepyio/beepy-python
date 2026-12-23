@@ -129,7 +129,8 @@ class AsyncBeepy(_Client):
     """The client for `async` code: the options, methods and results of `Beepy`, with `await` in front of a call.
 
     Make one per program, also at the top of a module: it keeps no connection open and belongs to no event loop. After
-    an `async with` block, do not use it any more. It works with `asyncio`, not with `trio`.
+    an `async with` block, do not use it any more. It works with `asyncio`, not with `trio`. In a subinterpreter use
+    `Beepy`: Python allows no daemon threads there.
 
     Each request runs in a thread of its own; a pause holds none. A call that is cancelled ends at once and is not tried
     again, but a post or an ask that was already on its way may still arrive. To repeat such a call without sending it
