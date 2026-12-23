@@ -371,7 +371,7 @@ class Http:
         pairs = _pairs(query or {})
         url = self._base_url + path + (f"?{urlencode(pairs)}" if pairs else "")
         headers = {"User-Agent": self._user_agent}
-        content = None if body is None else _json_bytes(body)
+        content = None if body is None else json_bytes(body)
         if content is not None:
             headers["Content-Type"] = "application/json"
         if idempotency_key is not None:
@@ -465,7 +465,8 @@ def seconds(name: str, value: object) -> float:
     return float(value)
 
 
-def _json_bytes(body: object) -> bytes:
+def json_bytes(body: object) -> bytes:
+    """`body` as it is sent."""
     try:
         return json.dumps(body, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode()
     except (TypeError, ValueError, RecursionError) as error:

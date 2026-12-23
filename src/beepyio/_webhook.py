@@ -58,12 +58,16 @@ class Webhook:
 
     def _is_signed(self, start: str, body: bytes, signatures: str) -> bool:
         """Whether one entry is the signature of the event. There are two while the secret of an endpoint is changed."""
-        expected = hmac.digest(self._secret, start.encode(errors="surrogatepass") + body, hashlib.sha256)
+        expected = self._signature(start, body)
         return any(
             hmac.compare_digest(_decoded(entry.removeprefix("v1,")), expected)
             for entry in signatures.split(" ")
             if entry.startswith("v1,")
         )
+
+    def _signature(self, start: str, body: bytes) -> bytes:
+        """The signature of an event. `start` is its ID and its time, each with a dot behind it."""
+        return hmac.digest(self._secret, start.encode(errors="surrogatepass") + body, hashlib.sha256)
 
     def __repr__(self) -> str:
         return f"Webhook(tolerance={self._tolerance:g})"

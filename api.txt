@@ -317,3 +317,25 @@ WebhookEvent.id: str
 WebhookEvent.run: Run | None
 WebhookEvent.timestamp: str
 WebhookEvent.type: str
+testing.FakeBeepy() -> None
+testing.FakeBeepy.answer(answers: Mapping[str, str]) -> None
+testing.FakeBeepy.approve() -> None
+testing.FakeBeepy.async_client: AsyncBeepy
+testing.FakeBeepy.client: Beepy
+testing.FakeBeepy.deny() -> None
+testing.FakeBeepy.expire() -> None
+testing.FakeBeepy.fail(status: int, code: str) -> None
+testing.FakeBeepy.no_answer() -> None
+testing.FakeBeepy.no_network() -> None
+testing.FakeBeepy.sent: list[SentRequest]
+testing.FakeBeepy.sent_asks: list[dict[str, Any]]
+testing.FakeBeepy.sent_posts: list[dict[str, Any]]
+testing.SentRequest
+testing.SentRequest.idempotency_key: str | None
+testing.SentRequest.json: Any
+testing.SentRequest.method: str
+testing.SentRequest.path: str
+testing.SignedEvent
+testing.SignedEvent.headers: dict[str, str]
+testing.SignedEvent.payload: bytes
+testing.signed_event(secret: str, type: str, data: Mapping[str, Any]) -> SignedEvent

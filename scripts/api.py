@@ -2,6 +2,8 @@
 # Copyright (c) 2026 Joystery Ltd
 """Writes the public names of the package to `api.txt`: `python scripts/api.py`.
 
+Those of `beepyio.testing` have `testing.` in front.
+
 With `--check` it writes nothing, and fails when the file is not what a fresh run would write.
 """
 
@@ -15,13 +17,14 @@ from pathlib import Path
 from typing import Any
 
 import beepyio
+from beepyio import testing
 
 FILE = Path(__file__).parent.parent / "api.txt"
 
 
 def _type(hint: Any) -> str:
     """A type as a caller writes it, without the modules it comes from."""
-    return re.sub(r"(beepyio\._\w+|collections\.abc|typing)\.|~", "", inspect.formatannotation(hint))
+    return re.sub(r"(beepyio\.(_\w+|testing)|collections\.abc|typing)\.|~", "", inspect.formatannotation(hint))
 
 
 def _call(function: Callable[..., Any]) -> str:
@@ -46,7 +49,10 @@ def _methods(name: str, thing: object) -> Iterator[str]:
             yield f"{name}.{method}{_call(function)}"
 
 
-def _lines_of(name: str, thing: type[Any]) -> Iterator[str]:
+def _lines_of(name: str, thing: Any) -> Iterator[str]:
+    if inspect.isfunction(thing):
+        yield f"{name}{_call(thing)}"
+        return
     if issubclass(thing, Exception):
         yield f"{name}({', '.join(base.__name__ for base in thing.__bases__)})"
         if "__init__" in vars(thing):  # an error keeps each of its arguments as a field
@@ -60,6 +66,8 @@ def _lines_of(name: str, thing: type[Any]) -> Iterator[str]:
         return
     yield f"{name}{_call(thing)}"
     yield from _methods(name, thing)
+    for field, value in inspect.getmembers(thing, lambda member: isinstance(member, property)):
+        yield f"{name}.{field}: {_type(inspect.signature(value.fget).return_annotation)}"
 
 
 def lines() -> list[str]:
@@ -69,6 +77,8 @@ def lines() -> list[str]:
         for resource, thing in vars(client("bpy_test_example")).items():
             if not resource.startswith("_"):
                 found += _methods(f"{client.__name__}.{resource}", thing)
+    for name in testing.__all__:
+        found += _lines_of(f"testing.{name}", getattr(testing, name))
     return sorted(found)
 
 

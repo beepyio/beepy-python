@@ -7,6 +7,7 @@ With `--async` it does the same with `AsyncBeepy`.
 
 import asyncio
 import dataclasses
+import functools
 import inspect
 import json
 import os
@@ -28,6 +29,7 @@ from beepyio import (
     RawResponse,
     WaitResult,
     Webhook,
+    testing,
 )
 from beepyio._models import read
 from beepyio._version import __version__
@@ -92,6 +94,8 @@ def _written(value: object) -> Any:
         return {name: _written(item) for name, item in value.items()}
     if isinstance(value, RawResponse):
         return {"status": value.status, "headers": value.headers, "json": value.json}
+    if isinstance(value, testing.SignedEvent):
+        return {"payload": value.payload.decode(), "headers": value.headers}
     if not dataclasses.is_dataclass(value):
         return value
     fields = {
@@ -118,6 +122,8 @@ def _error(error: Exception) -> dict[str, Any]:
             return {"type": "config", "message": str(error)}
         case BeepyWebhookError():
             return {"type": "webhook", "message": str(error), "reason": error.reason}
+        case AssertionError():
+            return {"type": "mistake", "message": str(error)}
         case _:
             return {"type": "driver", "message": f"{type(error).__name__}: {error}"}
 
@@ -136,9 +142,9 @@ def _arguments(op: dict[str, Any], args: dict[str, Any]) -> tuple[list[Any], dic
     return first, named
 
 
-def _started_with(client: Beepy | AsyncBeepy, clock: _Clock, args: dict[str, Any]) -> object:
-    """What the method is on: the ask, the result or the webhook secret that the kit gives, else the client."""
-    if "secret" in args:
+def _started_with(args: dict[str, Any], clock: _Clock | None = None) -> object | None:
+    """What the method is on when it is not the client: the ask, the result or the webhook secret that the kit gives."""
+    if "payload" in args and clock is not None:
         tolerance = {"tolerance": args.pop("tolerance_s")} if "tolerance_s" in args else {}
         webhook = Webhook(args.pop("secret"), **tolerance)
         webhook._now = clock.now
@@ -148,7 +154,68 @@ def _started_with(client: Beepy | AsyncBeepy, clock: _Clock, args: dict[str, Any
     if "result" in args:
         result = args.pop("result")
         return WaitResult(ask=read(Ask, result["ask"]), end=result["end"])
-    return client
+    return None
+
+
+def _result_of(op: dict[str, Any], start: object, args: dict[str, Any]) -> Any:
+    """What the method of an op returns, awaited where that is needed."""
+    method = _method(start, op)
+    if method is None:
+        raise DriverError(f"no op {op['op']}")
+    first, named = _arguments(op, args)
+    result = method(*first, **named)
+    return asyncio.run(_awaited(result)) if inspect.isawaitable(result) else result
+
+
+def _outcome(call: Callable[[], Any]) -> dict[str, Any]:
+    """What came of a call, as the kit wants to hear it."""
+    try:
+        result = call()
+    except Exception as error:
+        problem = error.problem if isinstance(error, BeepyApiError) else None
+        return {"ok": False, "error": _error(error), "extra_keys": list(problem.extra if problem else {})}
+    replayed = {"replayed": result.replayed} if hasattr(result, "replayed") else {}
+    extra_keys = list(getattr(result.ask if isinstance(result, WaitResult) else result, "extra", {}))
+    return {"ok": True, "result": _written(result), **replayed, "extra_keys": extra_keys}
+
+
+def _filled(value: Any, outcomes: list[dict[str, Any]]) -> Any:
+    """The arguments of a line, with what earlier lines returned in its places."""
+    if isinstance(value, list):
+        return [_filled(item, outcomes) for item in value]
+    if not isinstance(value, dict):
+        return value
+    if "result_of" not in value:
+        return {name: _filled(item, outcomes) for name, item in value.items()}
+    try:
+        found = outcomes[value["result_of"] - 1]["result"]
+        for name in value["field"].split(".") if "field" in value else []:
+            found = found[name]
+    except (KeyError, TypeError) as error:
+        raise DriverError(f"line {value['result_of']} returned nothing for this") from error
+    return found
+
+
+def _played(steps: list[dict[str, Any]], ops: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
+    """The outcome of each line of a test on one fake."""
+    fake = testing.FakeBeepy()
+    outcomes: list[dict[str, Any]] = []
+
+    def line(step: dict[str, Any]) -> Any:
+        if "read" in step:
+            return getattr(fake, step["read"])
+        args = _filled(step.get("args", {}), outcomes)
+        if "script" in step:
+            return getattr(fake, step["script"])(**args)
+        op = ops[step["op"]]
+        start = _started_with(args)
+        if start is None:
+            start = fake.async_client if _IS_ASYNC else fake.client
+        return _result_of(op, start, args)
+
+    for step in steps:
+        outcomes.append(_outcome(functools.partial(line, step)))
+    return outcomes
 
 
 def _call(message: dict[str, Any], ops: dict[str, dict[str, Any]]) -> dict[str, Any]:
@@ -158,36 +225,29 @@ def _call(message: dict[str, Any], ops: dict[str, dict[str, Any]]) -> dict[str, 
         heard = {name: value for name, value in _error(error).items() if name in ("type", "status", "code", "reason")}
         retries.append({**heard, "wait_s": wait_s, "next_try": next_try})
 
-    try:
+    def call() -> Any:
+        op, args = ops[message["op"]], dict(message["args"])
+        if op["op"] == "testing.fake":
+            return _played(args["steps"], ops)
+        if op.get("on") == ["testing"]:
+            return _result_of(op, testing, args)
         given = message["client"]
         options = {name: given[key] for key, name in _CLIENT_OPTIONS.items() if key in given}
         client = _CLIENT(given["api_key"], base_url=message["base_url"], on_retry=on_retry, **options)
         clock = _Clock(message["kit_url"], message["now_ms"])
         client._http.sleep = clock.async_sleep if _IS_ASYNC else clock.sleep
         client._http.now = clock.now
-        op, args = ops[message["op"]], dict(message["args"])
-        method = _method(_started_with(client, clock, args), op)
-        if method is None:
-            raise DriverError(f"no op {message['op']}")
-        first, named = _arguments(op, args)
-        result = method(*first, **named)
-        if inspect.isawaitable(result):
-            result = asyncio.run(_awaited(result))
-    except Exception as error:
-        problem = error.problem if isinstance(error, BeepyApiError) else None
-        return {
-            "ok": False,
-            "error": _error(error),
-            "extra_keys": list(problem.extra if problem else {}),
-            "retries": retries,
-        }
-    replayed = {"replayed": result.replayed} if hasattr(result, "replayed") else {}
-    extra_keys = list(getattr(result.ask if isinstance(result, WaitResult) else result, "extra", {}))
-    return {"ok": True, "result": _written(result), **replayed, "extra_keys": extra_keys, "retries": retries}
+        start = _started_with(args, clock)
+        return _result_of(op, client if start is None else start, args)
+
+    return _outcome(call) | {"retries": retries}
 
 
 def _hello(ops: dict[str, dict[str, Any]]) -> dict[str, Any]:
-    client, on = _CLIENT("bpy_test_example"), {"Ask": Ask, "WaitResult": WaitResult, "Webhook": Webhook}
+    client, on = (
+        _CLIENT("bpy_test_example"),
+        {"Ask": Ask, "WaitResult": WaitResult, "Webhook": Webhook, "testing": testing},
+    )
     built = [
         name for name, op in ops.items() if all(_method(on.get(start, client), op) for start in op.get("on", ["Beepy"]))
     ]

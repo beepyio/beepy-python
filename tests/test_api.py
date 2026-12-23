@@ -14,6 +14,7 @@ from typing import Any
 import pytest
 
 import beepyio
+from beepyio import testing
 from scripts import api
 
 BODY = "str | Mapping[str, Any] | Sequence[Any]"
@@ -26,7 +27,10 @@ def test_the_file_is_fresh() -> None:
 
 
 def test_every_exported_name_is_in_the_file() -> None:
-    assert {re.split(r"[.(:]", line)[0] for line in api.lines()} == set(beepyio.__all__)
+    lines = api.lines()
+    of_helper = [line.removeprefix("testing.") for line in lines if line.startswith("testing.")]
+    assert {re.split(r"[.(:]", line)[0] for line in lines} == {*beepyio.__all__, "testing"}
+    assert {re.split(r"[.(:]", line)[0] for line in of_helper} == set(testing.__all__)
 
 
 def without_comment(made: ast.ClassDef) -> Iterator[str]:
@@ -45,13 +49,13 @@ def without_comment(made: ast.ClassDef) -> Iterator[str]:
 
 
 def test_every_public_name_has_a_comment() -> None:
-    files = [
-        Path(beepyio.__file__).parent / f"_{name}.py" for name in ("client", "errors", "models", "resources", "webhook")
-    ]
+    names = ("_client", "_errors", "_models", "_resources", "_webhook", "testing")
+    files = [Path(beepyio.__file__).parent / f"{name}.py" for name in names]
     classes = [
         node for file in files for node in ast.parse(file.read_text("utf-8")).body if isinstance(node, ast.ClassDef)
     ]
-    assert {made.name for made in classes} >= set(beepyio.__all__)
+    assert {made.name for made in classes} >= {*beepyio.__all__, "FakeBeepy", "SentRequest", "SignedEvent"}
+    assert testing.signed_event.__doc__
     assert [name for made in classes for name in without_comment(made)] == []
 
 
@@ -162,21 +166,57 @@ class Kit:
         arguments = ", ".join(f"{a['name']}: {types[a['type']]}" for a in op["arguments"])
         yield f"Webhook.verify({arguments}) -> {op['returns']['type']}"
 
+    def helper(self) -> Iterator[str]:
+        """The names of `beepyio.testing`."""
+        about = self.interface["testing"]
+        assert about["module"]["python"] == testing.__name__
+        types = PLAIN | {
+            "map<string>": "Mapping[str, str]",
+            "map<any>": "Mapping[str, Any]",
+            "SentRequest[]": "list[SentRequest]",
+            "PostCreate[]": "list[dict[str, Any]]",  # as they were sent
+            "AskCreate[]": "list[dict[str, Any]]",
+        }
+
+        def arguments(owner: dict[str, Any]) -> str:
+            return ", ".join(f"{a['name']}: {types[a['type']]}" for a in owner["arguments"])
+
+        fake = about["fake"]["type"]["python"]
+        yield f"{about['fake']['make']['python']} -> None"
+        yield f"{fake}.{about['fake']['client']['python']}: {self.interface['client']['type']['python']}"
+        yield f"{fake}.{about['fake']['async_client']['python']}: {self.interface['client']['async']['python']['type']}"
+        for line in about["script"]:
+            yield f"{fake}.{line['python'].removesuffix('()')}({arguments(line)}) -> None"
+        for read in about["reads"]:
+            yield f"{fake}.{read['python']}: {types[read['type']]}"
+        made, _ = about["signed_event"]["python"].split("(")
+        yield f"{made}({arguments(about['signed_event'])}) -> SignedEvent"
+        returned = PLAIN | {"map<string>": "dict[str, str]", "raw body": "bytes"}
+        for kind in about["types"]:
+            yield kind["name"]
+            for field in kind["fields"]:
+                hint = returned[field["type"]]
+                optional = " | None" if field["optional"] and hint != "Any" else ""
+                yield f"{kind['name']}.{field['name']}: {hint}{optional}"
+
     def lines(self) -> list[str]:
         ops = [
             line
             for op in self.interface["ops"]
+            if op.get("on") != ["testing"]  # `helper` has them
             for line in (self.webhook(op) if op["op"] == "webhook.verify" else self.method(op))
         ]
         ours = [*self.client(), *ops]
-        awaited = [with_await(line) for line in ours if line.startswith("Beepy")]
-        return sorted([*self.types(), *self.errors(), *ours, *awaited])
+        awaited = [self.with_await(line) for line in ours if line.startswith("Beepy")]
+        helper = [f"testing.{line}" for line in self.helper()]
+        return sorted([*self.types(), *self.errors(), *ours, *awaited, *helper])
 
-
-def with_await(line: str) -> str:
-    """The same line for `AsyncBeepy`: the same name, arguments and result, and only the calls are awaited."""
-    is_call = not line.startswith(("Beepy(", "Beepy.from_env("))
-    return "Async" + (line.replace(" -> ", " -> async ") if is_call else line)
+    def with_await(self, line: str) -> str:
+        """The same line for the client for `async` code: only the calls are awaited."""
+        about = self.interface["client"]["async"]["python"]
+        assert about["from_env"] == f"{about['type']}.from_env()"
+        is_call = not line.startswith(("Beepy(", "Beepy.from_env("))
+        return f"{about['type']}{(line.replace(' -> ', ' -> async ') if is_call else line).removeprefix('Beepy')}"
 
 
 @pytest.mark.skipif("BEEPY_KIT_DIR" not in os.environ, reason="needs the kit")
