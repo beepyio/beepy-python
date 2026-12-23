@@ -27,8 +27,7 @@
           "type": "generic",
           "path": "src/beepyio/_version.py"
         }
-      ],
-      "release-as": "0.1.0"
+      ]
     }
   }
 }
