@@ -3,6 +3,7 @@
 """A small HTTP server that behaves as a test tells it to."""
 
 import json
+import re
 import socket
 import threading
 from collections.abc import Callable, Iterator
@@ -32,12 +33,19 @@ def in_turn(*answers: bytes) -> tuple[list[bytes], Handler]:
 
 
 def _read_request(connection: socket.socket) -> bytes:
+    """Reads the body too, unless it is large: some platforms drop an answer when a part of the request is unread."""
     data = b""
-    while b"\r\n\r\n" not in data:
+    size = None
+    while size is None or len(data) < size:
         more = connection.recv(65_536)
         if not more:
             break
         data += more
+        head, end, _ = data.partition(b"\r\n\r\n")
+        if end:
+            length = re.search(rb"(?i)\r\ncontent-length: *(\d+)", head)
+            body = int(length[1]) if length else 0
+            size = len(head + end) + (body if body < 1_000_000 else 0)
     return data
 
 

@@ -354,7 +354,7 @@ def test_a_failure_is_tried_again_as_with_the_api(
     with pytest.raises((BeepyApiError, BeepyNetworkError)):
         done(client.posts.create(title="Deployed"))
     assert heard == retries
-    assert time.monotonic() - begin < 0.5
+    assert time.monotonic() - begin < 1  # one real pause is longer
     assert fake.sent_posts == [{"title": "Deployed"}]
 
 
@@ -559,10 +559,12 @@ def test_the_first_ten_wait_calls_of_an_ask_take_no_time() -> None:
 
 
 def test_the_sleep_of_the_test_itself_is_real() -> None:
-    FakeBeepy()
-    begin = time.monotonic()
-    time.sleep(0.02)
-    assert time.monotonic() - begin >= 0.02
+    real = (time.sleep, time.monotonic, asyncio.sleep)
+    fake = FakeBeepy()
+    fake.no_network()
+    with pytest.raises(BeepyNetworkError):
+        fake.client.key.get()
+    assert (time.sleep, time.monotonic, asyncio.sleep) == real
 
 
 def test_many_threads_share_a_fake() -> None:

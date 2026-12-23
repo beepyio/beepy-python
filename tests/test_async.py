@@ -38,6 +38,7 @@ from tests.test_tls import certificate  # noqa: F401  a fixture
 KEY = "bpy_test_example"
 QUESTIONS = [{"key": "confirm", "options": [{"key": "approve", "label": "Approve"}, {"key": "deny", "label": "Deny"}]}]
 APPROVED = {"answers": {"confirm": {"options": ["approve"]}}}
+AT_ONCE = 1  # second: a call that is not cut ends after 2 or more
 
 Call = Callable[[AsyncBeepy], Coroutine[Any, Any, object]]
 
@@ -365,7 +366,7 @@ def test_a_cancelled_call_ends_at_once_and_is_not_tried_again(serve: Serve, name
 
     async def main() -> None:
         asyncio.get_running_loop().set_exception_handler(lambda _loop, fault: faults.append(fault))
-        assert await cancelled(CALLS[name](beepy), lambda: silent.has_request.wait(5)) < 0.2
+        assert await cancelled(CALLS[name](beepy), lambda: silent.has_request.wait(5)) < AT_ONCE
         assert await asyncio.to_thread(silent.is_left.wait, 1), "the connection is still open"
         assert await asyncio.to_thread(all_threads_end, 1)
         await asyncio.sleep(0.01)  # what the thread has left for the event loop is done now
@@ -393,13 +394,13 @@ def test_a_time_limit_of_python_is_no_error_of_ours(serve: Serve) -> None:
 
 
 def test_a_call_that_is_cancelled_in_a_pause_sends_nothing_more(serve: Serve) -> None:
-    seen, handler = in_turn(http(503, b"", "Retry-After: 1"), http(200, {"id": "key"}))
+    seen, handler = in_turn(http(503, b"", "Retry-After: 2"), http(200, {"id": "key"}))
     is_paused = threading.Event()
     beepy = AsyncBeepy(KEY, base_url=serve(handler), on_retry=lambda *_: is_paused.set())
 
     async def main() -> None:
-        assert await cancelled(beepy.key.get(), lambda: is_paused.wait(5)) < 0.2
-        await asyncio.sleep(1.2)
+        assert await cancelled(beepy.key.get(), lambda: is_paused.wait(5)) < AT_ONCE
+        await asyncio.sleep(2.2)
 
     asyncio.run(main())
     assert len(seen) == 1
@@ -422,7 +423,7 @@ def test_a_call_that_is_cancelled_in_the_name_lookup_is_never_sent(
     beepy = AsyncBeepy(KEY, base_url=base_url)
 
     async def main() -> None:
-        assert await cancelled(beepy.posts.create(title="Deploy finished"), lambda: is_looking.wait(5)) < 0.2
+        assert await cancelled(beepy.posts.create(title="Deploy finished"), lambda: is_looking.wait(5)) < AT_ONCE
         if not is_loop_gone:
             may_go_on.set()
             assert await asyncio.to_thread(all_threads_end)
@@ -455,7 +456,7 @@ def test_a_cancelled_call_over_tls_ends_its_connection(
     beepy = AsyncBeepy(KEY, base_url=f"https://127.0.0.1:{listener.getsockname()[1]}")
 
     async def main() -> None:
-        assert await cancelled(beepy.key.get(), lambda: silent.has_request.wait(5)) < 0.2
+        assert await cancelled(beepy.key.get(), lambda: silent.has_request.wait(5)) < AT_ONCE
         assert await asyncio.to_thread(silent.is_left.wait, 1), "the connection is still open"
         assert await asyncio.to_thread(all_threads_end, 1)
 
@@ -471,7 +472,7 @@ def test_a_cancelled_call_leaves_a_silent_proxy(serve: Serve, monkeypatch: pytes
     beepy = AsyncBeepy(KEY, base_url="https://api.example.invalid")
 
     async def main() -> None:
-        assert await cancelled(beepy.key.get(), lambda: silent.has_request.wait(5)) < 0.2
+        assert await cancelled(beepy.key.get(), lambda: silent.has_request.wait(5)) < AT_ONCE
         assert await asyncio.to_thread(silent.is_left.wait, 1), "the connection is still open"
         assert await asyncio.to_thread(all_threads_end, 1)
 

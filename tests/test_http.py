@@ -2,6 +2,7 @@
 # Copyright (c) 2026 Joystery Ltd
 """What `urllib` does not do by itself: refuse a redirect, and hold one time limit over a whole call."""
 
+import errno
 import socket
 import ssl
 import time
@@ -17,6 +18,7 @@ from tests.conftest import Serve
 
 KEY = "bpy_test_example"
 OK = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}"
+REFUSED, RESET = (errno.errorcode[code] for code in (errno.ECONNREFUSED, errno.ECONNRESET))  # other names on Windows
 
 
 def send(answer: bytes, connection: socket.socket, _request: bytes) -> None:
@@ -89,17 +91,17 @@ def test_a_silent_address_leaves_time_for_the_next_one(serve: Serve, monkeypatch
 
     monkeypatch.setattr(socket, "getaddrinfo", addresses)
     monkeypatch.setattr(socket, "socket", Socket)
-    assert Beepy(KEY, base_url="http://localhost", timeout=0.6, max_tries=1).key.get().id == ""
+    assert Beepy(KEY, base_url="http://localhost", timeout=2, max_tries=1).key.get().id == ""
 
 
 def test_a_lost_answer_is_a_network_error(serve: Serve) -> None:
     half = b"HTTP/1.1 200 OK\r\nContent-Length: 20\r\n\r\n{"
-    assert reason_of(serve(lambda _connection, _request: None)) in ("RemoteDisconnected", "ECONNRESET")
+    assert reason_of(serve(lambda _connection, _request: None)) in ("RemoteDisconnected", RESET)
     assert reason_of(serve(lambda connection, _: connection.sendall(half))) == "IncompleteRead"
     assert reason_of(serve(lambda connection, _: connection.sendall(b"no http\r\n\r\n"))) == "BadStatusLine"
     with socket.create_server(("127.0.0.1", 0)) as closed:
         port = closed.getsockname()[1]
-    assert reason_of(f"http://127.0.0.1:{port}") == "ECONNREFUSED"
+    assert reason_of(f"http://127.0.0.1:{port}") == REFUSED
 
 
 def test_certificates_are_checked() -> None:
@@ -183,5 +185,5 @@ def test_no_proxy_hears_of_a_call_to_this_computer(
         monkeypatch.setenv(name, proxy)
     with socket.create_server(("127.0.0.1", 0)) as closed:
         port = closed.getsockname()[1]
-    assert reason_of(f"{scheme}://{host}:{port}") == "ECONNREFUSED"
+    assert reason_of(f"{scheme}://{host}:{port}") == REFUSED
     assert seen == []

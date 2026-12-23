@@ -255,13 +255,13 @@ def test_the_last_read_of_a_wait_is_one_short_try(serve: Serve) -> None:
 
     def silent(_connection: socket.socket, request: bytes) -> None:
         seen.append(request.split(b" ")[1])
-        time.sleep(1)
+        time.sleep(3)
 
     began = time.monotonic()
     with pytest.raises(BeepyNetworkError):
         client_at(serve(silent), timeout=0.3).asks.wait_for_answer("a1", timeout=0.2)
     assert seen == [b"/v1/asks/a1/wait", b"/v1/asks/a1"]
-    assert time.monotonic() - began < 0.9
+    assert time.monotonic() - began < 2
 
 
 @pytest.mark.parametrize(("own", "last"), [(15.0, 10.0), (60.0, 10.0), (4.0, 4.0)])
@@ -339,10 +339,10 @@ def test_a_redirect_is_one_before_its_body_is_read(serve: Serve, body: bytes) ->
         seen.append(request)
         connection.sendall(b"HTTP/1.1 302 Found\r\nLocation: /\r\nContent-Length: 99\r\n\r\n" + body)
         if not body:
-            time.sleep(1)
+            time.sleep(1)  # then the answer is cut off, which is another error
 
     with pytest.raises(BeepyNetworkError) as caught:
-        client_at(serve(handler), timeout=0.5).key.get()
+        client_at(serve(handler), timeout=5).key.get()
     assert (caught.value.reason, len(seen)) == ("redirect", 1)
 
 
@@ -378,12 +378,12 @@ def test_a_change_of_protocol_is_an_error_inside_the_time_limit(serve: Serve, st
     def handler(connection: socket.socket, _request: bytes) -> None:
         connection.sendall(b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: other\r\n\r\n")
         if stays_open:
-            time.sleep(1)
+            time.sleep(3)
 
     began = time.monotonic()
     with pytest.raises(BeepyApiError, match="http_101"):
-        client_at(serve(handler), timeout=0.5, max_tries=1).key.get()
-    assert time.monotonic() - began < 0.9
+        client_at(serve(handler), timeout=2, max_tries=1).key.get()
+    assert time.monotonic() - began < 2
 
 
 @pytest.mark.parametrize(

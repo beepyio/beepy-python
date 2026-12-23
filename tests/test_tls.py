@@ -110,9 +110,9 @@ def test_a_proxy_never_sees_the_key(serve: Serve, monkeypatch: pytest.MonkeyPatc
         seen.append(request)
         connection.sendall(b"HTTP/1.1 407 Who are you\r\nContent-Length: 0\r\n\r\n")
 
-    monkeypatch.setenv("HTTPS_PROXY", serve(refuse))
-    for name in ("https_proxy", "NO_PROXY", "no_proxy"):
+    for name in ("https_proxy", "NO_PROXY", "no_proxy"):  # first: on Windows both ways to write it are one name
         monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("HTTPS_PROXY", serve(refuse))
     with pytest.raises(BeepyNetworkError) as caught:
         Beepy(KEY, base_url="https://api.example.invalid", max_tries=1).key.get()
     assert caught.value.reason == "Tunnel connection failed"
