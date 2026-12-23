@@ -360,7 +360,10 @@ class NeverConnected(socket.socket):
         raise OSError(errno.ENOTCONN, "not connected")
 
 
-@pytest.fixture(params=["of this platform", "as on Windows"])
+NOT_WINDOWS = pytest.mark.skipif(sys.platform == "win32", reason="its own handles are like this")
+
+
+@pytest.fixture(params=["of this platform", pytest.param("as on Windows", marks=NOT_WINDOWS)])
 def handles(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
     """Runs a test with the second handles of this platform, and with those of Windows."""
     if request.param == "of this platform":
