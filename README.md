@@ -170,7 +170,7 @@ def test_denied():
     assert not deploy(fake.client, "v2.4.1")
 ```
 
-An ask without an answer in the script fails the test. There are also `expire()`, `no_answer()`, `fail(status, code)` and `no_network()`.
+An ask without an answer in the script fails the test. A line of the script that no ask took is not reported, so check `fake.sent_asks` too. There are also `expire()`, `no_answer()`, `fail(status, code)` and `no_network()`.
 
 To try the real API, use a test key (`bpy_test_…`) with `test_outcome`.
 

@@ -19,9 +19,12 @@ read. Posts, runs and the cancelling of an ask need no line.
 `AssertionError` whose text names the fix. Every later use of the fake raises it again, so code that catches every error
 cannot hide it.
 
+A line that no ask took is not reported. Look at `sent_asks` too, so that code which sends no ask fails the test.
+
 **What it does not play.** The checks of the API (limits, permissions, channels, the fields of a request), lists, a
 second call with the same `idempotency_key`, `collapse_key` or `run_key`, and the answer of a stand-in. For these use a
-test key with the real API, or a normal client with `base_url` at a server of your own.
+test key with the real API, or a normal client with `base_url` at a server of your own. Only an ask without a title or
+without questions is an error here too, a `BeepyApiError` with another code than the real one.
 """
 
 import asyncio
@@ -57,6 +60,7 @@ _CHANGED = "2026-01-01T09:01:00Z"
 _EXPIRES = "2026-01-01T10:00:00Z"
 
 _RETRY_AFTER_S = 30  # of an ask that is still pending
+_SHORT_WAITS = 10  # so many wait calls for an ask take no time
 _SENDER = {"type": "api_key", "name": "Test"}
 
 # What the API sends back of a request.
@@ -133,6 +137,15 @@ class _SentAsk:
     line: _Line | None
 
 
+@dataclass
+class _Waits:
+    """The wait calls for one ask."""
+
+    count: int = 0
+    next_s: float = 2.0 * _RETRY_AFTER_S
+    """How long the next one takes, once they take time."""
+
+
 class _Api:
     """The API and the clock behind a fake. It opens no connection."""
 
@@ -146,6 +159,7 @@ class _Api:
         self._last_id = 0
         self._posts: dict[str, Post] = {}
         self._asks: dict[str, _SentAsk] = {}
+        self._waits: dict[str, _Waits] = {}
         self._runs: dict[str, Run] = {}
 
     def connect(self, client: Beepy | AsyncBeepy, sleep: Callable[[float], Any]) -> None:
@@ -248,6 +262,8 @@ class _Api:
             fields = sent if isinstance(sent, dict) else {}
             is_ask_read = method == "GET" and kind == "asks" and rest[1:] in ([], ["wait"])
             ask = self._asks.get(rest[0]) if is_ask_read and rest else None
+            if is_ask_read and rest[1:]:
+                self._hold(rest[0])
             if self._failure is not None and not self._lines and (ask is None or ask.line is None):
                 return self._failure.answer()
             answer = None
@@ -266,6 +282,17 @@ class _Api:
                     "server of your own."
                 )
             return answer
+
+    def _hold(self, ask_id: str) -> None:
+        """Lets the time of a wait call pass, which the API holds open. The first ones for an ask take none.
+
+        Then each takes twice as long as the one before, so a wait of any length ends after a few of them.
+        """
+        waits = self._waits.setdefault(ask_id, _Waits())
+        waits.count += 1
+        if waits.count > _SHORT_WAITS:
+            self._now += waits.next_s
+            waits.next_s *= 2
 
     def _new_ids(self) -> dict[str, str]:
         """The ID of a new object, and that of the post which shows it."""

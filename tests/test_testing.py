@@ -483,6 +483,81 @@ def test_a_wait_of_a_day_takes_no_time(is_async: bool) -> None:
     assert time.monotonic() - begin < 2
 
 
+LONG = {"a year": 365 * 86_400.0, "an age": 1e18, "the longest there is": sys.float_info.max}
+
+
+def counts_requests(client: Beepy | AsyncBeepy) -> None:
+    """Ends a wait that goes on and on."""
+    http, left = client._http, iter(range(5_000))
+    send = http.send
+
+    async def counted(*args: Any) -> Any:
+        if next(left, None) is None:
+            raise AssertionError("it goes on and on")
+        return await send(*args)
+
+    http.send = counted  # type: ignore[assignment,method-assign]
+
+
+@pytest.mark.parametrize("is_async", [False, True])
+@pytest.mark.parametrize("timeout", LONG.values(), ids=LONG)
+def test_the_longest_wait_ends_at_once(timeout: float, is_async: bool) -> None:
+    fake = FakeBeepy()
+    fake.no_answer()
+    fake.approve()
+    beepy: Any = fake.async_client if is_async else fake.client
+    counts_requests(beepy)
+
+    def result_of(call: Any) -> Any:
+        return done(call) if is_async else call
+
+    ask = result_of(beepy.asks.create(**SHIP))
+    for _ in range(2):  # the second starts late in the time of the fake
+        result = result_of(beepy.asks.wait_for_answer(ask, timeout=timeout))
+        assert (result.end, result.ask.status, result.ask.retry_after_s) == ("open", "pending", 30)
+    assert result_of(beepy.asks.create_and_wait(**SHIP)).approved()
+
+
+@pytest.mark.parametrize("timeout", LONG.values(), ids=LONG)
+@pytest.mark.parametrize(
+    ("line", "error"),
+    [(lambda f: f.fail(503, "service_unavailable"), BeepyApiError), (lambda f: f.no_network(), BeepyNetworkError)],
+    ids=["503", "no network"],
+)
+def test_the_longest_wait_that_only_fails_ends_at_once(
+    timeout: float, line: Callable[[FakeBeepy], None], error: type[BeepyError]
+) -> None:
+    fake = FakeBeepy()
+    line(fake)
+    counts_requests(fake.client)
+    with pytest.raises(error):
+        fake.client.asks.wait_for_answer("a1", timeout=timeout)
+
+
+def test_wait_calls_without_an_end_do_not_break_the_clock() -> None:
+    fake = FakeBeepy()
+    fake.no_answer()
+    ask = fake.client.asks.create(**SHIP)
+    for _ in range(1_200):
+        assert fake.client.asks.wait(ask.id).status == "pending"
+    assert fake.client.asks.wait_for_answer(ask).end == "open"
+
+
+def test_the_first_ten_wait_calls_of_an_ask_take_no_time() -> None:
+    fake = FakeBeepy()
+    fake.no_answer()
+    client = fake.client
+    ask = client.asks.create(**SHIP)
+    times = []
+    for _ in range(13):
+        client.asks.wait(ask.id)
+        times.append(client._http.now())
+    assert times == [0] * 10 + [60, 180, 420]
+    for _ in range(3):
+        client.asks.get(ask.id)
+    assert client._http.now() == 420  # only a wait call is held open
+
+
 def test_the_sleep_of_the_test_itself_is_real() -> None:
     FakeBeepy()
     begin = time.monotonic()
