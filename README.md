@@ -11,7 +11,7 @@
 </p>
 
 <p align="center">
-  <a href="https://pypi.org/project/beepyio/"><img alt="pypi version" src="https://img.shields.io/pypi/v/beepyio?label=pypi&color=264D83&style=flat-square&labelColor=13253D"></a>
+  <a href="https://pypi.org/project/beepyio/"><img alt="pypi version" src="https://img.shields.io/pypi/v/beepyio?label=pypi&color=264D83&style=flat-square&labelColor=13253D&cacheSeconds=21600"></a>
   <a href="https://github.com/beepyio/beepy-python/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/beepyio/beepy-python/actions/workflows/ci.yml/badge.svg?branch=main"></a>
   <a href="https://github.com/beepyio/beepy-python/blob/main/LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-545B65?style=flat-square&labelColor=13253D"></a>
 </p>
