@@ -49,7 +49,7 @@ class Deadline:
         """Every one that was opened, for the end of the exchange."""
 
     def covers(self, sock: socket.socket) -> None:
-        """Hears of every connection before it is opened."""
+        """Hears of every connection before it is opened, and again when it is open."""
 
     def left(self) -> float:
         """The seconds that are left; a `TimeoutError` when there are none."""
@@ -127,6 +127,7 @@ class _HTTPConnection(HTTPConnection):
                 self.deadline.covers(sock)
                 sock.settimeout(share)
                 sock.connect(target)
+                self.deadline.covers(sock)
             except OSError as error:
                 failure = error
                 if sock is not None:

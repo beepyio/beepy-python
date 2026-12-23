@@ -4,6 +4,7 @@
 
 import ast
 import asyncio
+import errno
 import functools
 import inspect
 import json
@@ -351,6 +352,32 @@ def test_no_handle_stays_open(serve: Serve) -> None:
 
 # Cancelling
 
+
+class NeverConnected(socket.socket):
+    """A second handle as Windows makes it before the connection is there: it can never end the connection."""
+
+    def shutdown(self, _how: int, /) -> None:
+        raise OSError(errno.ENOTCONN, "not connected")
+
+
+@pytest.fixture(params=["of this platform", "as on Windows"])
+def handles(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Runs a test with the second handles of this platform, and with those of Windows."""
+    if request.param == "of this platform":
+        return
+    dup = socket.socket.dup
+
+    def dup_as_on_windows(sock: socket.socket) -> socket.socket:
+        second = dup(sock)
+        try:
+            sock.getpeername()
+        except OSError:
+            return NeverConnected(fileno=second.detach())
+        return second
+
+    monkeypatch.setattr(socket.socket, "dup", dup_as_on_windows)
+
+
 CALLS: dict[str, Call] = {
     "key.get": lambda beepy: beepy.key.get(),
     "posts.create": lambda beepy: beepy.posts.create(title="Deploy finished"),
@@ -359,6 +386,7 @@ CALLS: dict[str, Call] = {
 }
 
 
+@pytest.mark.usefixtures("handles")
 @pytest.mark.parametrize("name", CALLS)
 def test_a_cancelled_call_ends_at_once_and_is_not_tried_again(serve: Serve, name: str) -> None:
     silent, heard, faults = Silent(), [], []
@@ -375,6 +403,7 @@ def test_a_cancelled_call_ends_at_once_and_is_not_tried_again(serve: Serve, name
     assert (len(silent.requests), heard, faults) == (1, [], [])
 
 
+@pytest.mark.usefixtures("handles")
 def test_a_time_limit_of_python_is_no_error_of_ours(serve: Serve) -> None:
     silent, passed = Silent(), []
     beepy = AsyncBeepy(KEY, base_url=serve(silent))
@@ -434,6 +463,33 @@ def test_a_call_that_is_cancelled_in_the_name_lookup_is_never_sent(
     assert seen == []
 
 
+@pytest.mark.usefixtures("handles")
+@pytest.mark.parametrize("scheme", ["http", "https"])
+def test_a_call_that_is_cancelled_as_it_connects_sends_nothing(
+    serve: Serve, monkeypatch: pytest.MonkeyPatch, scheme: str
+) -> None:
+    silent, is_connected, may_go_on = Silent(), threading.Event(), threading.Event()
+    connect = socket.socket.connect
+
+    def slow(sock: socket.socket, address: Any) -> None:
+        connect(sock, address)
+        is_connected.set()
+        may_go_on.wait(5)
+
+    monkeypatch.setattr(socket.socket, "connect", slow)
+    beepy = AsyncBeepy(KEY, base_url=serve(silent).replace("http", scheme, 1))
+
+    async def main() -> None:
+        assert await cancelled(beepy.posts.create(title="Deploy finished"), lambda: is_connected.wait(5)) < AT_ONCE
+        may_go_on.set()
+        assert await asyncio.to_thread(all_threads_end, 1)
+        assert await asyncio.to_thread(silent.has_request.wait, 1), "the connection is still open"
+
+    asyncio.run(main())
+    assert silent.requests == [b""]
+
+
+@pytest.mark.usefixtures("handles")
 @pytest.mark.parametrize("in_handshake", [True, False])
 def test_a_cancelled_call_over_tls_ends_its_connection(
     monkeypatch: pytest.MonkeyPatch,
@@ -464,6 +520,7 @@ def test_a_cancelled_call_over_tls_ends_its_connection(
     assert [request.startswith(b"GET ") for request in silent.requests] == [not in_handshake]
 
 
+@pytest.mark.usefixtures("handles")
 def test_a_cancelled_call_leaves_a_silent_proxy(serve: Serve, monkeypatch: pytest.MonkeyPatch) -> None:
     silent = Silent()
     for name in ("https_proxy", "NO_PROXY", "no_proxy"):

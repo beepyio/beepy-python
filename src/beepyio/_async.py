@@ -30,7 +30,11 @@ class _Line(Deadline):
         self._lock = threading.Lock()  # a handle that is closed while it is cut may be another connection's by then
 
     def covers(self, sock: socket.socket) -> None:
-        """Keeps a second handle of the connection, because TLS takes over the first one."""
+        """Keeps a second handle of the connection, because TLS takes over the first one.
+
+        One from before the connection was open can end the connecting, but on Windows never the connection. When the
+        cut comes before the new handle is there, no time is left, and so nothing is sent.
+        """
         self.close()
         with self._lock:
             self._sock = sock.dup()
