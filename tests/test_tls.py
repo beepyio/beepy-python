@@ -3,11 +3,13 @@
 """HTTPS: the kit's mock speaks plain HTTP, so this is seen here only."""
 
 import shutil
+import signal
 import socket
 import ssl
 import subprocess
 import threading
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -72,6 +74,33 @@ def test_a_certificate_of_another_host(
     with pytest.raises(BeepyNetworkError) as caught:
         Beepy(KEY, base_url=tls_address.replace("127.0.0.1", "localhost"), max_tries=1).key.get()
     assert caught.value.reason == "CERTIFICATE_VERIFY_FAILED"
+
+
+@pytest.mark.skipif(not hasattr(signal, "SIGALRM"), reason="this platform has no alarm")
+def test_a_signal_handler_that_raises_leaves_no_connection_open(
+    tls_address: str, certificate: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    interrupted: list[socket.socket] = []
+    real = ssl.SSLSocket.close
+
+    def handler(*_: object) -> None:
+        raise ValueError("mine")
+
+    def ring(sock: ssl.SSLSocket) -> None:
+        if not interrupted and threading.current_thread() is threading.main_thread():
+            interrupted.append(sock)
+            signal.raise_signal(signal.SIGALRM)
+        real(sock)
+
+    monkeypatch.setenv("SSL_CERT_FILE", str(certificate[0]))
+    monkeypatch.setattr(ssl.SSLSocket, "close", ring, raising=False)
+    before: Any = signal.signal(signal.SIGALRM, handler)
+    try:
+        with pytest.raises(ValueError, match="mine"):
+            Beepy(KEY, base_url=tls_address, max_tries=1).key.get()
+    finally:
+        signal.signal(signal.SIGALRM, before)
+    assert [sock.fileno() for sock in interrupted] == [-1]
 
 
 def test_a_proxy_never_sees_the_key(serve: Serve, monkeypatch: pytest.MonkeyPatch) -> None:

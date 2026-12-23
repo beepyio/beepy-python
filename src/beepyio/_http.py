@@ -44,6 +44,8 @@ class Deadline:
 
     def __init__(self, seconds: float) -> None:
         self._end = time.monotonic() + seconds
+        self.connections: list[socket.socket] = []
+        """Every one that was opened, for the end of the exchange."""
 
     def covers(self, sock: socket.socket) -> None:
         """Hears of every connection before it is opened."""
@@ -120,6 +122,7 @@ class _HTTPConnection(HTTPConnection):
             try:
                 share = self.deadline.left() / (len(found) - i)
                 sock = socket.socket(family, kind, protocol)
+                self.deadline.connections.append(sock)
                 self.deadline.covers(sock)
                 sock.settimeout(share)
                 sock.connect(target)
@@ -150,6 +153,10 @@ class _HTTPConnection(HTTPConnection):
 
 class _HTTPSConnection(HTTPSConnection, _HTTPConnection):
     """The same over TLS."""
+
+    def connect(self) -> None:
+        super().connect()
+        self.deadline.connections.append(self.sock)  # TLS has put its own in the place of the first one
 
 
 def _within(deadline: Deadline, kind: type[_HTTPConnection]) -> Callable[..., _HTTPConnection]:
@@ -298,9 +305,10 @@ class Transport:
     ) -> Answer:
         """One request and its answer, or a `BeepyNetworkError`. A `deadline` that has begun is used as it is."""
         interruption: BaseException | None = None
+        deadline = deadline or Deadline(timeout)
         try:
             request = _Request(url, data=body, method=method)
-            request.deadline = deadline or Deadline(timeout)
+            request.deadline = deadline
             for name, value in headers.items():
                 request.add_unredirected_header(name, value)
             request.add_unredirected_header("Authorization", self._api_key.authorization())
@@ -313,6 +321,13 @@ class Transport:
             reason = _reason_of(error)
         except BaseException as error:  # Ctrl+C, or the time limit of a job
             interruption = error
+        finally:
+            # The platform has done this, unless a signal handler raised in the middle of it. Python would then free the
+            # connection at any later moment, and an error that a handler raises right then is lost.
+            for connection in deadline.connections:
+                handle = connection.detach()  # its own `close` waits for the reader of an answer
+                if handle != -1:
+                    socket.close(handle)
         # Raised out here so that the error does not lead back to frames of urllib that hold the key.
         if interruption is not None:
             interruption.__context__ = None

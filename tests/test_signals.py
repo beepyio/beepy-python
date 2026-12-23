@@ -155,6 +155,26 @@ def test_it_ends_the_call_close_to_the_limit_of_the_client(serve: Serve, alarm: 
     assert time.monotonic() - began < SOON + 0.5
 
 
+@pytest.mark.parametrize("moment", ["connect", "close"])
+def test_it_leaves_no_connection_open(serve: Serve, alarm: Alarm, monkeypatch: pytest.MonkeyPatch, moment: str) -> None:
+    """Python may free an open one during a later call, and an error that a handler raises right then is lost."""
+    interrupted: list[socket.socket] = []
+    base_url = serve(silent([]))
+    real = getattr(socket.socket, moment)
+
+    def ring(sock: socket.socket, *args: Any) -> None:
+        if not interrupted:
+            interrupted.append(sock)
+            signal.raise_signal(signal.SIGALRM)
+        real(sock, *args)
+
+    alarm(raising(ValueError("mine")), 0)
+    monkeypatch.setattr(socket.socket, moment, ring, raising=False)
+    with pytest.raises(ValueError, match="mine"):
+        Beepy(KEY, base_url=base_url, timeout=SOON).key.get()
+    assert [sock.fileno() for sock in interrupted] == [-1]
+
+
 def test_the_limit_of_the_client_is_still_a_network_error(serve: Serve, alarm: Alarm) -> None:
     seen: list[bytes] = []
     rang: list[int] = []
