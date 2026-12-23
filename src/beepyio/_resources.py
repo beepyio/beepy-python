@@ -3,17 +3,33 @@
 """The calls of the API, by what they are about."""
 
 import dataclasses
+import json
+import re
 import uuid
 from collections.abc import Mapping, Sequence
 from typing import Any, TypeVar
 from urllib.parse import quote
 
 from beepyio._errors import BeepyConfigError
-from beepyio._http import Answer, Http, header_text, is_replayed, object_of, page_of, seconds, unreadable, whole_number
-from beepyio._models import Ask, Channel, KeyInfo, Page, Post, PostWriteResult, Run, WaitResult
+from beepyio._http import (
+    Answer,
+    Http,
+    header_text,
+    is_replayed,
+    json_bytes,
+    object_of,
+    page_of,
+    seconds,
+    unreadable,
+    whole_number,
+)
+from beepyio._models import Ask, Channel, KeyInfo, Page, Post, PostWriteResult, Run, WaitResult, read
 from beepyio._wait import LAST_READ_S, WAIT_CALL_S, until_answered
 
 W = TypeVar("W", bound=Ask | Post | Run)
+
+# What the API may take out of a title: control characters, marks of the writing direction, and spaces.
+_NOT_COMPARED = re.compile(r"[\x00-\x20\x7f-\xa0\u2000-\u200f\u2028-\u202f\u205f-\u206f\u3000\ufeff]+")
 
 
 def _segment(name: str, value: object) -> str:
@@ -58,10 +74,24 @@ def _nothing(_: Answer) -> None:
     """The result of a call that returns nothing."""
 
 
+def _what_it_asks(ask: Ask) -> tuple[str, list[tuple[str, list[str]]]]:
+    """The title of an ask, and the keys of its questions and their options, in their order."""
+    keys = [(question.key, [option.key for option in question.options or []]) for question in ask.questions]
+    return _NOT_COMPARED.sub("", ask.title), keys
+
+
 async def _new_ask(http: Http, fields: dict[str, object], idempotency_key: str | None) -> Ask:
+    """Sends an ask. An answer about another one must never pass for its approval."""
     key = _key_of_write(idempotency_key)
+    # Read back from JSON before the call: the caller may change the questions while it goes on.
+    compared = json.loads(json_bytes({"title": fields.get("title"), "questions": fields.get("questions")}))
+    sent = _what_it_asks(read(Ask, compared, strict=False))
     answer = await http.call("POST", "/v1/asks", body=fields, idempotency_key=key)
-    return _written(Ask, answer, replayed=is_replayed(answer, idempotency_key))
+    ask = _written(Ask, answer, replayed=is_replayed(answer, idempotency_key))
+    came_back = _what_it_asks(ask)
+    if came_back != sent or not all(came_back):
+        raise unreadable(answer)
+    return ask
 
 
 async def _wait_call(http: Http, ask_id: str, limit: float) -> Ask:
@@ -242,7 +272,8 @@ class Asks:
 
         Each of the `questions` is a mapping with a `key` and either `options`, each with a `key` and a `label`, or
         `allow_text`. `expires_in` is for how many seconds it can be answered. `ref` and `metadata` are yours: they come
-        back unchanged. `test_outcome` is the answer that a test key gets.
+        back unchanged. `test_outcome` is the answer that a test key gets. When another ask comes back than the one that
+        was sent, that is a `BeepyApiError`.
         """
         fields = _given(
             title=title,

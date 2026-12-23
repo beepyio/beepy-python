@@ -254,7 +254,8 @@ def test_many_waits_at_once_each_get_their_own_answer(serve: Serve) -> None:
         if path == "/v1/asks":
             ref = re.search(rb"Idempotency-Key: (\w+)", request)
             assert ref is not None
-            connection.sendall(http(201, {"id": ref[1].decode(), "status": "pending"}))
+            asked = {"title": "Ship it?", "questions": QUESTIONS}
+            connection.sendall(http(201, asked | {"id": ref[1].decode(), "status": "pending"}))
         elif path == "/v1/posts":
             connection.sendall(http(201, {"id": "p1"}))
         else:

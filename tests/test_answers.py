@@ -2,10 +2,12 @@
 # Copyright (c) 2026 Joystery Ltd
 """Answers that are not what the API promises: a gateway's page, another ask, a broken length, a flood of bytes."""
 
+import copy
 import json
 import socket
 import time
 from collections.abc import Callable
+from enum import StrEnum
 from typing import Any
 
 import pytest
@@ -30,7 +32,8 @@ def client_at(base_url: str, **options: Any) -> Beepy:
 
 
 def ask(ask_id: str | None, status: str = "answered") -> dict[str, Any]:
-    return {"status": status, "answer": APPROVE} | ({} if ask_id is None else {"id": ask_id})
+    asked = {"title": "Ship it?", "questions": QUESTIONS}
+    return asked | {"status": status, "answer": APPROVE} | ({} if ask_id is None else {"id": ask_id})
 
 
 def failure_of(serve: Serve, call: Call, *answers: bytes) -> tuple[BeepyApiError, int]:
@@ -98,6 +101,103 @@ def test_another_ask_in_the_last_read_is_never_the_answer(serve: Serve) -> None:
         return client.asks.wait_for_answer("a1", timeout=5)
 
     assert is_final(serve, call, http(200, ask("a1", "pending")), http(200, ask("a2")), requests=2)
+
+
+Asked = dict[str, Any]
+
+SENT: Asked = {
+    "title": "Ship it?",
+    "questions": [*QUESTIONS, {"key": "note", "allow_text": True}],
+}
+NEW_ASK: dict[str, Callable[[Beepy, Asked], object]] = {
+    "create": lambda b, sent: b.asks.create(**sent),
+    "create_and_wait": lambda b, sent: b.asks.create_and_wait(**sent, timeout=0.05),
+}
+
+
+def new_ask(serve: Serve, name: str, sent: Asked, back: Asked, status: str = "answered") -> object:
+    """What a call returns that sent one ask and got `back` as the new one."""
+    return NEW_ASK[name](client_at(serve(in_turn(http(201, ask("a1", status) | back))[1])), sent)
+
+
+@pytest.mark.parametrize("name", NEW_ASK)
+@pytest.mark.parametrize("status", ["answered", "pending", "cancelled"])
+@pytest.mark.parametrize(
+    "other",
+    [
+        {"title": "Ship it"},
+        {"title": "ship it?"},
+        {"title": ""},
+        {"title": None},
+        {"questions": QUESTIONS},
+        {"questions": SENT["questions"][::-1]},
+        {"questions": [*QUESTIONS, {"key": "note ", "allow_text": True}]},
+        {"questions": [*QUESTIONS, {"key": "note", "options": [{"key": "yes", "label": "Yes"}]}]},
+        {"questions": []},
+        {"questions": None},
+    ],
+)
+def test_a_new_ask_is_the_one_that_was_sent(serve: Serve, name: str, status: str, other: Asked) -> None:
+    back = ask("a1", status) | SENT | other
+    assert is_final(serve, lambda b: NEW_ASK[name](b, SENT), http(201, back), code="http_201")
+
+
+@pytest.mark.parametrize("name", NEW_ASK)
+def test_what_the_api_may_change_in_an_ask_is_not_compared(serve: Serve, name: str) -> None:
+    reworded = [{"key": "approve", "label": "Yes", "description": "Now", "recommended": True}]
+    questions = [{"key": "confirm", "text": "Sure?", "options": reworded}, {"key": "note", "options": []}]
+    assert (
+        new_ask(serve, name, SENT, {"title": "Ship it?", "questions": questions, "text": "New", "kind": "deploy"})
+        is not None
+    )
+    assert new_ask(serve, name, SENT | {"questions": questions}, SENT) is not None
+
+
+DROPPED = [
+    *range(0x21),
+    *range(0x7F, 0xA1),
+    *range(0x2000, 0x2010),
+    *range(0x2028, 0x2030),
+    *range(0x205F, 0x2070),
+    0x3000,
+    0xFEFF,
+]
+KEPT = [0x21, 0x7E, 0xA1, 0x1FFF, 0x2010, 0x2027, 0x2030, 0x205E, 0x2070, 0x2FFF, 0x3001, 0xFEFE, 0xFF00, 0x1F680]
+
+
+def test_control_characters_and_spaces_of_a_title_are_not_compared(serve: Serve) -> None:
+    dirty = "".join(f"{chr(c)}x" for c in DROPPED)
+    clean = "x" * len(DROPPED)
+    assert new_ask(serve, "create", SENT | {"title": dirty}, SENT | {"title": clean}) is not None
+    assert new_ask(serve, "create", SENT | {"title": clean}, SENT | {"title": dirty}) is not None
+
+
+@pytest.mark.parametrize("character", KEPT)
+def test_every_other_character_of_a_title_is_compared(serve: Serve, character: int) -> None:
+    for sent, back in ((f"a{chr(character)}b", "ab"), ("ab", f"a{chr(character)}b")):
+        with pytest.raises(BeepyApiError, match="http_201"):
+            new_ask(serve, "create", SENT | {"title": sent}, SENT | {"title": back})
+
+
+def test_a_title_of_nothing_but_spaces_cannot_be_compared(serve: Serve) -> None:
+    with pytest.raises(BeepyApiError, match="http_201"):
+        new_ask(serve, "create", SENT | {"title": " \u200b"}, SENT | {"title": " \u200b"})
+
+
+def test_an_ask_is_compared_as_it_was_written(serve: Serve) -> None:
+    class Title(StrEnum):
+        SHIP = "Ship it?"
+
+    questions = tuple({**question, "options": tuple(question.get("options", ()))} for question in SENT["questions"])
+    assert new_ask(serve, "create", {"title": Title.SHIP, "questions": questions}, SENT) is not None
+
+
+def test_a_change_to_the_questions_during_the_call_changes_nothing(serve: Serve) -> None:
+    sent = copy.deepcopy(SENT)
+    seen, handler = in_turn(b"", http(201, ask("a1") | SENT))
+    client = client_at(serve(handler), on_retry=lambda *_: sent["questions"].clear())
+    assert client.asks.create(**sent).id == "a1"
+    assert len(seen) == 2
 
 
 def test_the_ask_in_a_refused_cancel_is_not_compared(serve: Serve) -> None:

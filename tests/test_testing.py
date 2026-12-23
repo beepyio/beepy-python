@@ -450,10 +450,21 @@ def test_a_field_of_another_type_does_not_break_the_answer() -> None:
     fake.approve()
     assert fake.client.posts.create(title=5, tags="deploy", links=["x"]).id  # type: ignore[arg-type,list-item]
     fake.client.request("POST", "/v1/posts", json=["no", "object"])
-    ask = fake.client.asks.create(title="Ship?", questions=[*QUESTIONS, "x"])  # type: ignore[list-item]
+    ask = fake.client.asks.create(**SHIP, text=5, tags="deploy")  # type: ignore[arg-type]
     assert ask.status == "pending"
     assert fake.client.runs.start(run_key="r", title="Run", step_count="3").id  # type: ignore[arg-type]
     assert fake.sent_posts[0] == {"title": 5, "tags": "deploy", "links": ["x"]}
+
+
+@pytest.mark.parametrize(
+    "wrong",
+    [{"title": ""}, {"title": 5}, {"questions": []}, {"questions": "confirm"}, {"questions": [*QUESTIONS, "x"]}],
+)
+def test_an_ask_without_a_title_or_questions_is_an_error(wrong: dict[str, Any]) -> None:
+    fake = FakeBeepy()
+    with pytest.raises(BeepyApiError, match="http_201"):
+        fake.client.asks.create(**SHIP | wrong)
+    assert fake.sent_asks == [SHIP | wrong]
 
 
 # Time, threads and async code
