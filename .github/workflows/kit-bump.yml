@@ -1,0 +1,152 @@
+name: Kit bump
+
+# Once a day: when the kit has a newer release than kit.lock, opens or updates one pull request with the new kit.lock and starts
+# CI on it. Green: merge it. Red: it is the work order, cut the task's branch from kit-bump. Never push to kit-bump itself, the
+# next run writes it again. Once main has the newest kit, the pull request is closed and its branch deleted.
+on:
+  schedule:
+    - cron: "41 5 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash # with pipefail: a command that fails inside a pipe fails the step
+
+concurrency:
+  group: kit-bump
+  cancel-in-progress: false
+
+jobs:
+  kit-bump:
+    name: Newest kit
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write # the branch kit-bump
+      pull-requests: write
+    outputs:
+      pushed: ${{ steps.branch.outputs.pushed }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          persist-credentials: false
+      - name: The newest release of the kit
+        id: kit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          fail() { echo "::error::$1"; exit 1; }
+          tag="$(gh api repos/beepyio/sdk-kit/releases/latest --jq .tag_name)" || fail "the kit's newest release cannot be read"
+          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "$tag is not a vX.Y.Z tag"
+          version="${tag#v}"
+          have="$(jq -r .version kit.lock)"
+          if [ "$(printf '%s\n' "$have" "$version" | sort -V | tail -n 1)" = "$have" ]; then
+            echo "kit.lock has $have, the newest release is $version"
+            echo "newer=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          file="sdk-kit-$version.tar.gz"
+          cd "$RUNNER_TEMP"
+          for name in "$file" "$file.sha256"; do
+            curl -fsSL --retry 3 -o "$name" "https://github.com/beepyio/sdk-kit/releases/download/$tag/$name" || fail "$name cannot be read"
+          done
+          sha256sum --check --strict "$file.sha256" || fail "$file is not the file its sha256 names"
+          {
+            echo "newer=true"
+            echo "version=$version"
+            echo "sha256=$(sha256sum "$file" | cut -d ' ' -f 1)"
+          } >> "$GITHUB_OUTPUT"
+      - name: The branch and its pull request
+        id: branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NEWER: ${{ steps.kit.outputs.newer }}
+          VERSION: ${{ steps.kit.outputs.version }}
+          SHA256: ${{ steps.kit.outputs.sha256 }}
+          BRANCH: kit-bump
+        run: |
+          gh auth setup-git
+          number="$(gh pr list --repo "$GITHUB_REPOSITORY" --head "$BRANCH" --state open --json number,isCrossRepository \
+            --jq '[.[] | select(.isCrossRepository | not) | .number][0] // empty')"
+          there="$(git ls-remote --heads origin "refs/heads/$BRANCH")"
+          if [ "$NEWER" != true ]; then
+            [ -z "$number" ] || gh pr close "$number" --repo "$GITHUB_REPOSITORY" --comment "main has the newest kit."
+            [ -z "$there" ] || git push origin --delete "$BRANCH"
+            exit 0
+          fi
+          jq -n --arg version "$VERSION" --arg sha256 "$SHA256" '{version: $version, sha256: $sha256}' > kit.lock
+          git add kit.lock
+          if [ -n "$there" ] && git fetch --depth 1 origin "refs/heads/$BRANCH" && git diff --cached --quiet FETCH_HEAD; then
+            echo "$BRANCH is main with this kit already"
+          else
+            git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+              commit --quiet -m "chore: bump the kit to $VERSION"
+            git push --force origin "HEAD:refs/heads/$BRANCH"
+            echo "pushed=true" >> "$GITHUB_OUTPUT"
+          fi
+          title="chore: bump the kit to $VERSION"
+          printf '%s\n' "The SDK kit $VERSION is out: https://github.com/beepyio/sdk-kit/releases/tag/v$VERSION" "" \
+            "- CI green: merge it. No release follows." \
+            "- CI red: something is missing here. Cut the branch of that work from \`$BRANCH\`, never push to \`$BRANCH\` itself." \
+            > "$RUNNER_TEMP/body.md"
+          if [ -n "$number" ]; then gh pr edit "$number" --repo "$GITHUB_REPOSITORY" --title "$title" --body-file "$RUNNER_TEMP/body.md"
+          else gh pr create --repo "$GITHUB_REPOSITORY" --base main --head "$BRANCH" --title "$title" --body-file "$RUNNER_TEMP/body.md"; fi
+
+  remove-waiting-runs:
+    # The pull request workflows of a bot's pull request wait for an approval nobody gives (the workflow token opened it), and
+    # GitHub reports each as failed once the pull request is merged. No trigger can leave out a head branch, so the waiting
+    # runs are deleted. The run that start-ci starts is of another kind and stays.
+    name: Remove the pull request's waiting runs
+    needs: kit-bump
+    if: ${{ needs.kit-bump.outputs.pushed == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          PREFIX: kit-bump
+        run: |
+          # The runs appear some seconds after the pull request changes: look for a minute.
+          for _ in 1 2 3 4 5 6; do
+            sleep 10
+            ids="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs?event=pull_request&status=action_required&per_page=100" --jq "
+              .workflow_runs[]
+              | select(.conclusion == \"action_required\" and .actor.login == \"github-actions[bot]\")
+              | select(.head_branch | startswith(\"$PREFIX\"))
+              | .id")" || { echo "::warning::could not list the waiting runs"; continue; }
+            for id in $ids; do
+              if gh api --method DELETE "repos/$GITHUB_REPOSITORY/actions/runs/$id"; then echo "Deleted waiting run $id"
+              else echo "::warning::could not delete the waiting run $id"; fi
+            done
+          done
+
+  start-ci:
+    # A pull request opened with the workflow token gets no CI run by itself; a started run is the one thing that token may
+    # cause. If this job fails, a person closes and reopens the pull request once: that starts the normal CI.
+    name: Start CI on the pull request
+    needs: kit-bump
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write # start a run
+      pull-requests: read # find the open pull request
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          PREFIX: kit-bump
+        run: |
+          gh pr list --repo "$GITHUB_REPOSITORY" --state open --json headRefName,headRefOid,isCrossRepository \
+            --jq ".[] | select((.isCrossRepository | not) and (.headRefName | startswith(\"$PREFIX\"))) | [.headRefName, .headRefOid] | @tsv" |
+          while IFS=$'\t' read -r branch sha; do
+            # Once per commit: a push to main that leaves this head as it is starts nothing.
+            ran="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$sha&event=workflow_dispatch" --jq .total_count)"
+            if [ "$ran" -gt 0 ]; then echo "CI has run on $sha already"; continue; fi
+            gh workflow run ci.yml --repo "$GITHUB_REPOSITORY" --ref "$branch" < /dev/null
+            echo "CI started on $branch at $sha" >> "$GITHUB_STEP_SUMMARY"
+          done

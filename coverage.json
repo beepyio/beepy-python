@@ -1,0 +1,30 @@
+{
+  "ops": {
+    "key.get": { "status": "built" },
+    "key.revoke": { "status": "built" },
+    "posts.create": { "status": "built" },
+    "posts.get": { "status": "built" },
+    "posts.list": { "status": "built" },
+    "posts.resolve": { "status": "built" },
+    "posts.retract": { "status": "built" },
+    "asks.create": { "status": "built" },
+    "asks.get": { "status": "built" },
+    "asks.list": { "status": "built" },
+    "asks.cancel": { "status": "built" },
+    "asks.wait": { "status": "built" },
+    "asks.wait_for_answer": { "status": "built" },
+    "asks.create_and_wait": { "status": "built" },
+    "runs.start": { "status": "built" },
+    "runs.get": { "status": "built" },
+    "runs.update": { "status": "built" },
+    "runs.heartbeat": { "status": "built" },
+    "runs.end": { "status": "built" },
+    "channels.list": { "status": "built" },
+    "channels.get": { "status": "built" },
+    "request": { "status": "built" },
+    "approved": { "status": "built" },
+    "webhook.verify": { "status": "built" },
+    "testing.fake": { "status": "built" },
+    "testing.signed_event": { "status": "built" }
+  }
+}

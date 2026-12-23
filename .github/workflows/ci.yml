@@ -1,0 +1,139 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: "29 4 * * 1"
+  workflow_dispatch: # also how a bot's pull request gets its run (start-ci)
+  workflow_call: # the Release workflow runs the same checks on the commit it releases
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash # with pipefail: a command that fails inside a pipe fails the step
+
+concurrency:
+  # In a called workflow `github.workflow` is the caller's name, so a release's checks never wait for the push run of the same
+  # commit. The word in front keeps this group apart from the caller's own.
+  group: checks-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  UV_VERSION: 0.14.0
+  UV_PYTHON_DOWNLOADS: never # the Python of setup-python and no other
+
+jobs:
+  quality:
+    name: Quality
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      UV_PYTHON: "3.15"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ env.UV_PYTHON }}
+      - name: The tools of uv.lock
+        run: |
+          python -m pip install --quiet "uv==$UV_VERSION"
+          uv sync --locked --all-extras
+      - name: Format
+        run: uv run --no-sync ruff format --check .
+      - name: Lint
+        run: uv run --no-sync ruff check .
+      - name: Types
+        run: uv run --no-sync mypy
+      - name: Tests
+        run: uv run --no-sync pytest
+      - name: Public names (api.txt)
+        run: uv run --no-sync python scripts/api.py --check
+      - name: Dependency audit
+        run: |
+          uv export --quiet --locked --all-extras --no-emit-project --output-file "$RUNNER_TEMP/requirements.txt"
+          uv run --no-sync pip-audit --disable-pip --require-hashes --requirement "$RUNNER_TEMP/requirements.txt"
+      - name: Secret scan (gitleaks, full history)
+        env:
+          GITLEAKS_VERSION: 8.30.1
+          GITLEAKS_SHA256: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
+        run: |
+          archive="$RUNNER_TEMP/gitleaks.tar.gz"
+          curl -fsSL -o "$archive" "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          echo "${GITLEAKS_SHA256}  $archive" | sha256sum --check --strict
+          tar -xzf "$archive" -C "$RUNNER_TEMP" gitleaks
+          "$RUNNER_TEMP/gitleaks" git --no-banner --redact .
+      - name: Package contents
+        run: uv run --no-sync python scripts/package.py "$RUNNER_TEMP/package"
+
+  test:
+    name: Test (${{ matrix.os }}, Python ${{ matrix.python }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        # One macOS and one Windows job, not on a push to main. While the repository is private their minutes cost money: none then.
+        os: ${{ fromJSON((github.event.repository.private || github.event_name == 'push') && '["ubuntu-latest"]' || '["ubuntu-latest", "macos-latest", "windows-latest"]') }}
+        python: ["3.11", "3.12", "3.13", "3.14", "3.15"]
+        exclude:
+          - { os: macos-latest, python: "3.11" }
+          - { os: macos-latest, python: "3.12" }
+          - { os: macos-latest, python: "3.13" }
+          - { os: macos-latest, python: "3.14" }
+          - { os: windows-latest, python: "3.11" }
+          - { os: windows-latest, python: "3.12" }
+          - { os: windows-latest, python: "3.13" }
+          - { os: windows-latest, python: "3.14" }
+    env:
+      UV_PYTHON: ${{ matrix.python }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ matrix.python }}
+      - name: The tools of uv.lock
+        run: |
+          python -m pip install --quiet "uv==$UV_VERSION"
+          uv sync --locked
+      - run: uv run --no-sync pytest
+
+  kit:
+    name: Kit (Python ${{ matrix.python }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.11", "3.15"] # the oldest and the newest
+    env:
+      UV_PYTHON: ${{ matrix.python }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ matrix.python }}
+      - name: The tools of uv.lock
+        run: |
+          python -m pip install --quiet "uv==$UV_VERSION"
+          uv sync --locked
+      - name: Every case of the kit
+        run: node scripts/kit --driver "uv run --no-sync python -m kit_driver"
+      - name: Every case of the kit with AsyncBeepy
+        run: node scripts/kit --driver "uv run --no-sync python -m kit_driver --async"
+      - name: Tests with the kit (api.txt against its names, the README against its mock)
+        run: BEEPY_KIT_DIR="$PWD/.kit" uv run --no-sync pytest

@@ -1,0 +1,192 @@
+name: Release
+
+# What is Python's own here: the package, the driver's Python, PyPI and the check after it. Everything else is the same in every
+# Beepy SDK, so that all of them release the same way.
+#
+# Starts when a merged Release PR changes .release-please-manifest.json. It checks and builds everything, then waits for the
+# reviewer of the `release` environment. Only that approved job publishes: the live check, the registry, then the tag and the
+# GitHub Release. Started by hand it is a dry run on any branch: the same checks and files, and nothing is published.
+on:
+  push:
+    branches: [main]
+    paths: [.release-please-manifest.json]
+  workflow_dispatch: # a dry run
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash # with pipefail: a command that fails inside a pipe fails the step
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  VERSION_FILE: src/beepyio/_version.py
+
+jobs:
+  gate:
+    # What a release needs, before anything is built. On a push each miss fails the run; a dry run only names it.
+    name: Release gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read # read the release environment's protection rules
+    outputs:
+      release: ${{ steps.gate.outputs.release }}
+      version: ${{ steps.gate.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # with the tags and main
+          persist-credentials: false
+      - id: gate
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PRIVATE: ${{ github.event.repository.private }}
+        run: |
+          missed=0
+          miss() {
+            missed=1
+            if [ "$GITHUB_EVENT_NAME" = push ]; then echo "::error::$1"; else echo "::warning::a release would stop here: $1"; fi
+          }
+          version="$(grep -oE "[0-9]+\.[0-9]+\.[0-9]+" "$VERSION_FILE" | head -n 1)"
+          manifest="$(jq -r '."."' .release-please-manifest.json)"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          if [ "$GITHUB_EVENT_NAME" = push ] && [ "$manifest" = 0.0.0 ]; then
+            echo "::notice::no Release PR has been merged yet: there is nothing to release"
+            echo "release=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || miss "the version file holds \"$version\", which is not X.Y.Z"
+          [ "$version" = "$manifest" ] || miss "the version file says $version, .release-please-manifest.json says $manifest"
+          [ "$PRIVATE" = false ] || miss "the repository is private"
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/main || miss "this commit is not on main"
+          if git rev-parse --quiet --verify "refs/tags/v$version" > /dev/null; then
+            miss "the tag v$version exists. A tag never moves: to finish a release that broke off, use \"Re-run failed jobs\" of its run"
+          fi
+          # GitHub makes a missing environment without any rule, so Publish would run unreviewed: look first.
+          environment="repos/$GITHUB_REPOSITORY/environments/release"
+          if rules="$(gh api "$environment" --jq '[.protection_rules[].type] | join(" ")')"; then
+            [[ " $rules " == *" required_reviewers "* ]] || miss "the release environment has no required reviewer"
+            branches="$(gh api "$environment/deployment-branch-policies" --jq '[.branch_policies[] | "\(.type // "branch") \(.name)"] | join(", ")')" || branches=""
+            [ "$branches" = "branch main" ] || miss "the release environment must take the branch main and nothing else, it takes: ${branches:-anything}"
+          else
+            miss "the release environment does not exist"
+          fi
+          if [ "$missed" = 0 ]; then echo "Everything a release of $version needs is there."; fi
+          if [ "$GITHUB_EVENT_NAME" != push ]; then echo "release=false" >> "$GITHUB_OUTPUT"; exit 0; fi
+          [ "$missed" = 0 ] || exit 1
+          echo "release=true" >> "$GITHUB_OUTPUT"
+
+  ci:
+    name: CI
+    needs: gate
+    if: ${{ needs.gate.outputs.release == 'true' || github.event_name == 'workflow_dispatch' }}
+    uses: ./.github/workflows/ci.yml
+    permissions:
+      contents: read
+
+  build:
+    name: Package
+    needs: gate
+    if: ${{ needs.gate.outputs.release == 'true' || github.event_name == 'workflow_dispatch' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.15"
+      - name: The build tools of uv.lock
+        run: |
+          python -m pip install --quiet uv==0.14.0
+          uv sync --locked --no-install-project
+      - name: The sdist and the wheel, into package/, with their version checked
+        env:
+          VERSION: ${{ needs.gate.outputs.version }}
+        run: .venv/bin/python scripts/package.py package "$VERSION"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: package
+          path: package/
+          retention-days: 7
+          if-no-files-found: error
+
+  publish:
+    # The only job that writes. No dependency's install script runs here.
+    name: Publish
+    needs: [gate, ci, build]
+    if: ${{ github.event_name == 'push' && needs.gate.outputs.release == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment: release
+    permissions:
+      contents: write # the tag and the GitHub Release
+      issues: write # release-please marks the Release PR as released
+      pull-requests: write # the same
+      id-token: write # PyPI's short-lived token, and the signature of the attestations
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: package
+          path: package
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.15"
+      - name: The wheel that will ship, for the driver
+        run: python -m pip install --no-index --no-deps package/*.whl
+      - name: Live check (ten calls with a test key, which delivers nothing)
+        # Fails without the secret, with a key that is no test key, and on the first call that is not as expected.
+        # The Laravel package makes no calls of its own and leaves this step out.
+        env:
+          BEEPY_SMOKE_KEY: ${{ secrets.BEEPY_SMOKE_KEY }}
+        run: node scripts/kit live --driver "python -m kit_driver"
+      - name: PyPI (trusted publisher, no stored token)
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+        with:
+          packages-dir: package/
+          # For "Re-run failed jobs" after the upload. The last step fails when PyPI has another file than this run built.
+          skip-existing: true
+      - name: The tag and the GitHub Release
+        uses: googleapis/release-please-action@21a2b05a5faf3c5fea4996318c611f7d506ce848 # v5.0.1
+        with:
+          config-file: release-please-config.json
+          manifest-file: .release-please-manifest.json
+          skip-github-pull-request: true
+      - name: The tag is on this commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: v${{ needs.gate.outputs.version }}
+        run: |
+          fail() { echo "::error::$1"; exit 1; }
+          at="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" --jq .object.sha)" || fail "release-please made no tag $TAG"
+          [ "$at" = "$GITHUB_SHA" ] || fail "$TAG is on $at, this run released $GITHUB_SHA"
+      - name: Anyone can install this version now, and it is the wheel of this run
+        env:
+          VERSION: ${{ needs.gate.outputs.version }}
+        run: |
+          wheel="beepyio-$VERSION-py3-none-any.whl"
+          for _ in 1 2 3 4 5 6 7 8 9 10; do
+            if python -m pip download --quiet --no-deps --no-cache-dir --only-binary :all: --index-url https://pypi.org/simple \
+              --dest "$RUNNER_TEMP/pypi" "beepyio==$VERSION"; then
+              cmp "$RUNNER_TEMP/pypi/$wheel" "package/$wheel" || { echo "::error::PyPI has another $wheel than this run built"; exit 1; }
+              echo "pip install beepyio==$VERSION works"
+              exit 0
+            fi
+            sleep 30 # the index can be some minutes behind an upload
+          done
+          echo "::error::PyPI does not offer beepyio $VERSION after 5 minutes"
+          exit 1

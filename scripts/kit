@@ -1,0 +1,87 @@
+#!/usr/bin/env node
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joystery Ltd
+// Gets the SDK kit that kit.lock names, checks it, and runs it. A copy of templates/scripts/kit: change it there.
+"use strict";
+const { spawnSync } = require("node:child_process");
+const { createHash } = require("node:crypto");
+const fs = require("node:fs");
+const path = require("node:path");
+
+const USAGE = `node scripts/kit --driver "<command>" [--only <start of an id>]
+node scripts/kit live --driver "<command>"
+
+  Without a first word: plays the cases of the kit, with coverage.json.
+  live: ten calls to the real API with the test key in BEEPY_SMOKE_KEY; for the release job.
+
+  BEEPY_KIT_DIR=<folder> takes the kit from a folder instead of a release. Never in CI.`;
+
+const ROOT = path.join(__dirname, "..");
+const KIT = path.join(ROOT, ".kit");
+/** Inside .kit: the sha256 of the release it was unpacked from. Written last, so half a kit has none. */
+const MARK = path.join(KIT, ".sha256");
+
+function stop(why) {
+  console.error(`kit: ${why}`);
+  process.exit(2);
+}
+
+function readLock() {
+  let lock;
+  try {
+    lock = JSON.parse(fs.readFileSync(path.join(ROOT, "kit.lock"), "utf8"));
+  } catch (error) {
+    stop(`kit.lock cannot be read: ${error.message}`);
+  }
+  if (!/^\d+\.\d+\.\d+$/.test(lock.version) || !/^[0-9a-f]{64}$/.test(lock.sha256)) {
+    stop('kit.lock needs {"version": "X.Y.Z", "sha256": "<64 hex digits>"}');
+  }
+  return lock;
+}
+
+async function fetchKit({ version, sha256 }) {
+  if (fs.existsSync(MARK) && fs.readFileSync(MARK, "utf8") === sha256) return;
+  const file = `sdk-kit-${version}.tar.gz`;
+  const url = `https://github.com/beepyio/sdk-kit/releases/download/v${version}/${file}`;
+  let bytes;
+  try {
+    const answer = await fetch(url, { signal: AbortSignal.timeout(60_000) });
+    if (!answer.ok) stop(`${url} answered ${answer.status}. Is that version released?`);
+    bytes = Buffer.from(await answer.arrayBuffer());
+  } catch (error) {
+    stop(`${url} could not be read: ${error.cause?.message ?? error.message}`);
+  }
+  const got = createHash("sha256").update(bytes).digest("hex");
+  if (got !== sha256) stop(`${file} has the sha256 ${got}, kit.lock says ${sha256}. Nothing was unpacked.`);
+  fs.rmSync(KIT, { recursive: true, force: true });
+  fs.mkdirSync(KIT, { recursive: true });
+  // The file comes in through standard input: a Windows path would read as a host name to some versions of tar.
+  const tar = spawnSync("tar", ["-xzf", "-", "--strip-components=1"], { cwd: KIT, input: bytes, stdio: ["pipe", "inherit", "inherit"] });
+  if (tar.status !== 0) stop(`${file} could not be unpacked: ${tar.error?.message ?? `tar ended with ${tar.status}`}`);
+  fs.writeFileSync(MARK, sha256);
+}
+
+async function main() {
+  const args = process.argv.slice(2);
+  const live = args[0] === "live";
+  if (live) args.shift();
+  if (!args.includes("--driver")) {
+    console.error(USAGE);
+    process.exit(2);
+  }
+  let folder = process.env.BEEPY_KIT_DIR;
+  if (folder) {
+    if (process.env.CI) stop("BEEPY_KIT_DIR is set in CI, where only the release in kit.lock counts");
+    folder = path.resolve(folder);
+    console.error(`kit: from ${folder}, not from kit.lock`);
+  } else {
+    await fetchKit(readLock());
+    folder = KIT;
+  }
+  const program = live ? ["runner/live.mjs"] : ["runner/run.mjs", "--coverage", "coverage.json"];
+  const run = spawnSync(process.execPath, [path.join(folder, program[0]), ...program.slice(1), ...args], { cwd: ROOT, stdio: "inherit" });
+  if (run.error) stop(run.error.message);
+  process.exit(run.status ?? 1);
+}
+
+main();
