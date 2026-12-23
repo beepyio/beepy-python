@@ -155,6 +155,20 @@ def test_it_ends_the_call_close_to_the_limit_of_the_client(serve: Serve, alarm: 
     assert time.monotonic() - began < SOON + 0.5
 
 
+def test_it_ends_a_pause_that_the_signal_does_not_interrupt(serve: Serve, alarm: Alarm) -> None:
+    """A signal that comes just before a sleep does not wake it. The same happens when another thread receives it."""
+    client = Beepy(KEY, base_url=serve(silent([])), timeout=SOON)
+    began = time.monotonic()
+    signal.pthread_sigmask(signal.SIG_BLOCK, [signal.SIGALRM])  # in this thread: a thread of the server receives it
+    try:
+        alarm(raising(TimeoutError("mine")), SOON * 2)
+        with pytest.raises(TimeoutError, match="mine"):
+            client.key.get()
+    finally:
+        signal.pthread_sigmask(signal.SIG_UNBLOCK, [signal.SIGALRM])
+    assert time.monotonic() - began < SOON * 2 + 0.5
+
+
 @pytest.mark.parametrize("moment", ["connect", "close"])
 def test_it_leaves_no_connection_open(serve: Serve, alarm: Alarm, monkeypatch: pytest.MonkeyPatch, moment: str) -> None:
     """Python may free an open one during a later call, and an error that a handler raises right then is lost."""

@@ -34,6 +34,7 @@ R = TypeVar("R")
 T = TypeVar("T")
 
 _SEND_BYTES = 16_384
+_LONGEST_SLEEP = 0.1
 _LONGEST_SOCKET_TIMEOUT = 2_000_000.0  # the platform refuses more than 2**31 milliseconds
 _LARGEST_BODY = 32 * 1024 * 1024  # no answer of the API comes near it, and a broken server could fill the memory
 _LARGEST_WHOLE_NUMBER = 2**63 - 1
@@ -340,6 +341,13 @@ def as_it_is(result: Any) -> Any:
     return result
 
 
+def _sleep(wait: float) -> None:
+    """Lets `wait` seconds pass, in short sleeps: a signal that comes just before a sleep does not wake it."""
+    end = time.monotonic() + wait
+    while (left := end - time.monotonic()) > 0:
+        time.sleep(min(left, _LONGEST_SLEEP))
+
+
 class Http:
     """Makes the calls of one client: the key, the headers, the retries, and the errors.
 
@@ -366,7 +374,7 @@ class Http:
         self._on_retry = on_retry
         self._transport = Transport(origin, api_key, proxies=proxies)
         # A test puts its own in the place of these two.
-        self.sleep: Callable[[float], Any] = time.sleep
+        self.sleep: Callable[[float], Any] = _sleep
         self.now: Callable[[], float] = time.monotonic
 
     def run(self, call: Coroutine[Any, Any, R], read: Callable[[R], T] = as_it_is) -> T:
