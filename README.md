@@ -146,6 +146,34 @@ except BeepyApiError as error:
         raise
 ```
 
+## Test your code
+
+Test your code with no network, no API key and no real wait. Give it `fake.client` and say what the person answers. For `AsyncBeepy`, give it `fake.async_client`.
+
+```python
+from beepyio.testing import FakeBeepy
+
+def deploy(beepy, version):
+    options = [{"key": "approve", "label": "Approve"}, {"key": "deny", "label": "Deny"}]
+    ask = {"title": f"Ship {version}?", "questions": [{"key": "confirm", "options": options}]}
+    return beepy.asks.create_and_wait(**ask).approved()
+
+def test_approved():
+    fake = FakeBeepy()
+    fake.approve()
+    assert deploy(fake.client, "v2.4.1")
+    assert fake.sent_asks[0]["title"] == "Ship v2.4.1?"
+
+def test_denied():
+    fake = FakeBeepy()
+    fake.deny()
+    assert not deploy(fake.client, "v2.4.1")
+```
+
+An ask without an answer in the script fails the test. There are also `expire()`, `no_answer()`, `fail(status, code)` and `no_network()`.
+
+To try the real API, use a test key (`bpy_test_…`) with `test_outcome`.
+
 ## Versions and support
 
 Python 3.11, 3.12, 3.13, 3.14 and 3.15. An old version is dropped only in a minor release. While the version starts with 0, a minor release may also change a name; the changelog says when.

@@ -32,7 +32,7 @@ PARTS = re.findall(
     flags=re.MULTILINE | re.DOTALL,
 )
 BLOCKS = dict(PARTS)
-ON_ITS_OWN = ("API key", "Async code")  # these make their client themselves
+ON_ITS_OWN = ("API key", "Async code", "Test your code")  # these make their client themselves
 FASTAPI = """
 from collections.abc import Callable
 from typing import Any
@@ -88,6 +88,7 @@ def test_every_block_is_tested() -> None:
         "Report a run",
         "Check a webhook signature",
         "Errors and retries",
+        "Test your code",
     ]
 
 
@@ -182,14 +183,24 @@ def test_errors_and_retries(monkeypatch: pytest.MonkeyPatch, capsys: pytest.Capt
         run(monkeypatch, "Errors and retries", answered({"status": 403, "problem": problem}))
 
 
+def test_test_your_code(tmp_path: Path) -> None:
+    (tmp_path / "test_deploy.py").write_text(BLOCKS["Test your code"], "utf-8")
+    command = [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", str(tmp_path)]
+    done = subprocess.run(command, capture_output=True, text=True, check=False, cwd=tmp_path)  # noqa: S603
+    assert "2 passed" in done.stdout, done.stdout
+    assert done.returncode == 0
+
+
 @pytest.mark.parametrize("part", BLOCKS)
 def test_mypy_accepts_the_block(tmp_path: Path, part: str) -> None:
     script = tmp_path / "readme.py"
     given = "raw_body: bytes = b''\nheaders: dict[str, str] = {}\n"
     script.write_text(given + ("" if part in ON_ITS_OWN else BLOCKS["API key"]) + BLOCKS[part], "utf-8")
     (tmp_path / "fastapi.pyi").write_text(FASTAPI, "utf-8")
-    # The route has no result type, as is usual with FastAPI. What stands in it is checked all the same.
-    options = ["--allow-untyped-defs", "--allow-incomplete-defs"] if part == "Async code" else []
+    # A route and a test have no types of their own, as is usual. What stands in them is checked all the same.
+    is_untyped = part in ("Async code", "Test your code")
+    options = [f"--allow-untyped-{what}" for what in ("defs", "calls")] if is_untyped else []
+    options += ["--allow-incomplete-defs"] if is_untyped else []
     command = [sys.executable, "-m", "mypy", "--strict", *options, "--config-file=", str(script)]
     done = subprocess.run(command, capture_output=True, text=True, check=False)  # noqa: S603
     assert done.returncode == 0, done.stdout
