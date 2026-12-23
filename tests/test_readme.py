@@ -183,12 +183,79 @@ def test_errors_and_retries(monkeypatch: pytest.MonkeyPatch, capsys: pytest.Capt
         run(monkeypatch, "Errors and retries", answered({"status": 403, "problem": problem}))
 
 
+def pytest_says(folder: Path, code: str) -> str:
+    """What pytest says about a file of tests."""
+    (folder / "test_deploy.py").write_text(code, "utf-8")
+    command = [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", str(folder)]
+    return subprocess.run(command, capture_output=True, text=True, check=False, cwd=folder).stdout  # noqa: S603
+
+
 def test_test_your_code(tmp_path: Path) -> None:
-    (tmp_path / "test_deploy.py").write_text(BLOCKS["Test your code"], "utf-8")
-    command = [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", str(tmp_path)]
-    done = subprocess.run(command, capture_output=True, text=True, check=False, cwd=tmp_path)  # noqa: S603
-    assert "2 passed" in done.stdout, done.stdout
-    assert done.returncode == 0
+    said = pytest_says(tmp_path, BLOCKS["Test your code"])
+    assert "2 passed" in said, said
+
+
+# Code that takes every error as a no.
+CARELESS = {
+    "except": """
+def deploy(beepy, version):
+    try:
+        return ask(beepy, version)
+    except BaseException:
+        return False
+""",
+    "thread": """
+from concurrent.futures import ThreadPoolExecutor
+
+def deploy(beepy, version):
+    with ThreadPoolExecutor() as pool:
+        asked = pool.submit(ask, beepy, version)
+    return asked.exception() is None and asked.result()
+""",
+    "task": """
+import asyncio
+
+def deploy(beepy, version):
+    async def main():
+        asked = asyncio.create_task(asyncio.to_thread(ask, beepy, version))
+        return (await asyncio.gather(asked, return_exceptions=True))[0] is True
+    return asyncio.run(main())
+""",
+    "async client": """
+import asyncio
+
+def deploy(beepy, version):
+    async def main():
+        asked = asyncio.create_task(ask(beepy, version))
+        await asyncio.wait([asked])
+        return asked.exception() is None and asked.result()
+    return asyncio.run(main())
+""",
+}
+
+
+@pytest.mark.parametrize("way", CARELESS)
+def test_the_last_line_reports_a_mistake_that_the_code_hides(tmp_path: Path, way: str) -> None:
+    code = (
+        BLOCKS["Test your code"]
+        .replace("def deploy(", "def ask(")
+        .replace("def test_approved", CARELESS[way] + "\ndef test_approved")
+    )
+    if way == "async client":
+        code = code.replace("def ask(", "async def ask(").replace("fake.client", "fake.async_client")
+        code = code.replace(
+            "return beepy.asks.create_and_wait(**ask).approved()",
+            "return (await beepy.asks.create_and_wait(**ask)).approved()",
+        )
+    said = pytest_says(tmp_path, code)
+    assert "2 passed" in said, said
+    forgotten = code.replace("    fake.deny()\n", "")
+    said = pytest_says(tmp_path, forgotten)
+    assert "1 failed, 1 passed" in said, said
+    assert "Nobody was told how to answer" in said
+    last_line = "    assert len(fake.sent_asks) == 1\n"
+    assert last_line in forgotten
+    assert "2 passed" in pytest_says(tmp_path, forgotten.replace(last_line, ""))  # without it nobody would hear
 
 
 @pytest.mark.parametrize("part", BLOCKS)
