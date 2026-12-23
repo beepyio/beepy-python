@@ -56,7 +56,7 @@ You need Python 3.11 or newer and the **Beepy mobile app** on your phone. Certif
 
 ## API key
 
-Make a key in the [web dashboard](https://app.beepy.io), in the channel's settings under **Credentials**. Keep it in the environment variable `BEEPY_API_KEY`, never in code. To wait for an answer, it needs the permission `own:read` besides `asks:write`.
+Make a key in the [web dashboard](https://app.beepy.io), in the channel's settings under **Credentials**. Keep it in the environment variable `BEEPY_API_KEY`, never in code. To send an ask and wait for its answer, the key needs the permissions `asks:write` and `own:read`.
 
 ```python
 import os
@@ -71,7 +71,7 @@ beepy = Beepy.from_env()  # BEEPY_API_KEY
 post = beepy.posts.create(title="Deploy finished", text="api v2.4.1 is live")
 ```
 
-It reaches your Beepy workspace, not your own app's users. A key for several channels also needs the channel's ID.
+It reaches your Beepy workspace, not your own app's users. A key for several channels and no default channel also needs `channel_id`.
 
 ## Ask and wait for the answer
 
@@ -90,7 +90,7 @@ if result.approved():
     ...  # deploy
 ```
 
-`approved()` is true only for **Approve**. Deny, no answer, an expired or canceled ask: all false. An answer by a stand-in and the answer to a test key count too; `answered_as` and `source` in `result.ask.answer` tell them apart.
+`approved()` is true only for **Approve**. Deny, no answer, an expired or canceled ask: all false. A stand-in's answer and a test key's answer count too: check `answered_as` and `source` in `result.ask.answer` when they must not.
 
 Wait for an answer in a job or a script, not inside a web request.
 
@@ -114,7 +114,7 @@ async def new_order(product: str):
 
 ## Report a run
 
-Report a job's progress, from start to end. With a key for several channels, go on with `run.id`: the `run_key` works only with a key for one channel.
+Report a job's progress, from start to end. Use `run.id`, as here: a key for several channels cannot use the `run_key` in its place.
 
 ```python
 run = beepy.runs.start(run_key="backup:2026-12-22", title="Nightly backup", step_count=3)
@@ -132,7 +132,7 @@ event = Webhook(os.environ["BEEPY_WEBHOOK_SECRET"]).verify(raw_body, headers)  #
 
 ## Errors and retries
 
-Calls are tried up to 3 times with the same idempotency key when another try can help. A quota and other `4xx` errors come back at once. When no answer comes, as after a time-out, the error is a `BeepyNetworkError`.
+Calls are tried up to 3 times with the same idempotency key when another try can help. A quota and other `4xx` errors come back at once. When the API sends no response, as after a timeout, the error is a `BeepyNetworkError`.
 
 ```python
 from beepyio import BeepyApiError
@@ -178,10 +178,8 @@ To try the real API, use a test key (`bpy_test_…`) with `test_outcome`.
 
 Python 3.11, 3.12, 3.13, 3.14 and 3.15. An old version is dropped only in a minor release. While the version starts with 0, a minor release may also change a name; the changelog says when.
 
-On a Mac, making the client after `os.fork()` in a program with threads can crash the new process. Make it before the fork, or set the environment variable `no_proxy=*`, which also turns proxies off.
-
 - **Docs:** [Python](https://docs.beepy.io/sdks/python) · [API reference](https://docs.beepy.io/api) · [Webhooks](https://docs.beepy.io/api/webhooks)
 - **Help:** [Beepy support](https://beepy.io/support) for your account or delivery; [issues](https://github.com/beepyio/beepy-python/issues) for a bug in this SDK.
 - **Security:** report problems privately, as [`SECURITY.md`](https://github.com/beepyio/beepy-python/blob/main/SECURITY.md) describes.
 - **Privacy and terms:** [Privacy Policy](https://beepy.io/privacy) · [Terms of Service](https://beepy.io/terms)
-- **License:** [MIT](https://github.com/beepyio/beepy-python/blob/main/LICENSE). The Beepy name and logos are trademarks of Joystery Ltd and are not covered by it. Python™ and the Python logo are trademarks of the Python Software Foundation. Not affiliated with Beepy.
+- **License:** [MIT](https://github.com/beepyio/beepy-python/blob/main/LICENSE). The Beepy name and logos are trademarks of Joystery Ltd and are not covered by it. Python™ and the Python logo are trademarks of the Python Software Foundation. Beepy is not affiliated with the Python Software Foundation.
