@@ -2,7 +2,7 @@
 
 ## Supported versions
 
-There is no release yet. After the first one, security fixes are released for the latest version. Until 1.0, only the newest
+Security fixes are released for the latest version. Until 1.0, only the newest
 minor version receives fixes, so please upgrade before reporting.
 
 ## Reporting a vulnerability
