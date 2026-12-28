@@ -2,17 +2,20 @@
 # Copyright (c) 2026 Joystery Ltd
 """What `urllib` does not do by itself: refuse a redirect, and hold one time limit over a whole call."""
 
+import asyncio
 import errno
 import socket
 import ssl
 import time
 import traceback
+from collections.abc import Coroutine
+from contextlib import suppress
 from functools import partial
 from typing import Any
 
 import pytest
 
-from beepyio import Beepy, BeepyApiError, BeepyError, BeepyNetworkError
+from beepyio import AsyncBeepy, Beepy, BeepyApiError, BeepyError, BeepyNetworkError
 from beepyio._http import _tls_context
 from tests.conftest import Serve
 
@@ -92,6 +95,31 @@ def test_a_silent_address_leaves_time_for_the_next_one(serve: Serve, monkeypatch
     monkeypatch.setattr(socket, "getaddrinfo", addresses)
     monkeypatch.setattr(socket, "socket", Socket)
     assert Beepy(KEY, base_url="http://localhost", timeout=2, max_tries=1).key.get().id == ""
+
+
+@pytest.mark.parametrize("kind", [Beepy, AsyncBeepy])
+def test_no_call_goes_over_the_connection_of_an_earlier_one(serve: Serve, kind: type[Beepy | AsyncBeepy]) -> None:
+    """One that is kept may be dead when the next call needs it, and nothing says so until the time is up."""
+    seen: list[bytes] = []
+
+    def answers_once(connection: socket.socket, request: bytes) -> None:
+        seen.append(request)
+        connection.sendall(OK.replace(b"\r\n\r\n", b"\r\nConnection: keep-alive\r\n\r\n"))
+        connection.settimeout(3)
+        with suppress(OSError):  # it stays open, and nobody answers on it any more
+            while more := connection.recv(65_536):
+                seen.append(more)
+
+    client = kind(KEY, base_url=serve(answers_once), timeout=1, max_tries=1)
+
+    async def calls() -> None:
+        for _ in range(3):
+            answer = client.request("GET", "/v1/key")
+            assert (await answer if isinstance(answer, Coroutine) else answer).status == 200
+
+    asyncio.run(calls())
+    assert len(seen) == 3
+    assert all(b"\r\nConnection: close\r\n" in request for request in seen)
 
 
 def test_a_lost_answer_is_a_network_error(serve: Serve) -> None:
