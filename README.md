@@ -120,7 +120,7 @@ event = Webhook(os.environ["BEEPY_WEBHOOK_SECRET"]).verify(raw_body, headers)  #
 
 Calls are tried up to 3 times with the same idempotency key when another try can help. A quota and other `4xx` errors come back at once. When the API sends no response, as after a timeout, the error is a `BeepyNetworkError`.
 
-If you limit a job's time with `signal.alarm`, let the handler raise an error class of your own, based on `Exception`, and catch the errors of the calls it makes itself. Beepy then never takes your error for a network error.
+If you limit a job's time with `signal.alarm`, the error of your handler ends the call at once, and the call is not tried again.
 
 ```python
 from beepyio import BeepyApiError

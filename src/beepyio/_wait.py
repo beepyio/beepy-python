@@ -6,6 +6,7 @@ from collections.abc import Awaitable, Callable
 
 from beepyio._errors import BeepyApiError, BeepyNetworkError
 from beepyio._models import Ask, WaitResult
+from beepyio._signals import from_signal_handler
 
 WAIT_CALL_S = 35.0  # the API holds a wait call for up to 20 seconds
 LAST_READ_S = 10.0
@@ -34,7 +35,7 @@ async def until_answered(
         try:
             ask = await wait(min(WAIT_CALL_S, left))
         except (BeepyApiError, BeepyNetworkError) as error:
-            if not _is_busy(error):
+            if not _is_busy(error) or from_signal_handler(error) is not None:
                 raise
             pause = _BUSY_PAUSE_S
         else:

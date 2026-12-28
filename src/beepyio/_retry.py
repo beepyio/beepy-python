@@ -7,6 +7,7 @@ from collections.abc import Awaitable, Callable
 from typing import TypeVar
 
 from beepyio._errors import BeepyApiError, BeepyError, BeepyNetworkError
+from beepyio._signals import from_signal_handler
 
 T = TypeVar("T")
 
@@ -44,6 +45,8 @@ async def with_retries(
         try:
             return await attempt(number)
         except (BeepyApiError, BeepyNetworkError) as error:
+            if from_signal_handler(error) is not None:
+                raise
             wait = wait_before(number + 1, error)
             if number >= max_tries or wait > _LONGEST_WAIT_S or not can_help(error):
                 raise
