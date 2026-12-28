@@ -5,7 +5,7 @@ on:
     branches: [main]
   pull_request:
   schedule:
-    - cron: "29 4 * * 1"
+    - cron: "50 5 * * 1" # each SDK has an hour of its own, so that they do not ask for a Mac at the same time
   workflow_dispatch: # also how a bot's pull request gets its run (start-ci)
   workflow_call: # the Release workflow runs the same checks on the commit it releases
 
@@ -18,8 +18,9 @@ defaults:
 
 concurrency:
   # In a called workflow `github.workflow` is the caller's name, so a release's checks never wait for the push run of the same
-  # commit. The word in front keeps this group apart from the caller's own.
-  group: checks-${{ github.workflow }}-${{ github.ref }}
+  # commit. The word in front keeps this group apart from the caller's own. The event is in it because the weekly run can wait long
+  # for a Mac, and a push must not wait behind it.
+  group: checks-${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
@@ -75,7 +76,9 @@ jobs:
   test:
     name: Test (${{ matrix.os }}, Python ${{ matrix.python }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
+    # The wait for a Mac can take long, and GitHub does not say whether it counts here. So that job may wait, and the steps, which
+    # begin only on a machine, have limits of their own.
+    timeout-minutes: ${{ matrix.os == 'macos-latest' && 360 || 15 }}
     strategy:
       fail-fast: false
       matrix:
@@ -95,16 +98,21 @@ jobs:
       UV_PYTHON: ${{ matrix.python }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 5
         with:
           persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        timeout-minutes: 5
         with:
           python-version: ${{ matrix.python }}
       - name: The tools of uv.lock
+        timeout-minutes: 5
         run: |
           python -m pip install --quiet "uv==$UV_VERSION"
           uv sync --locked
-      - run: uv run --no-sync pytest
+      - name: Tests
+        timeout-minutes: 10
+        run: uv run --no-sync pytest
 
   kit:
     name: Kit (Python ${{ matrix.python }})

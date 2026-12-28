@@ -8,6 +8,8 @@ from beepyio._models import Problem
 class BeepyError(Exception):
     """The base of every error this package raises."""
 
+    _ends_the_call = False  # true for one that a signal handler raised during a call: no other try, no longer wait
+
 
 class BeepyConfigError(BeepyError, ValueError):
     """A bad option or argument. It is raised before any request is sent."""

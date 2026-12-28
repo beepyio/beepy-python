@@ -7,7 +7,10 @@ import socket
 import time
 from collections.abc import Callable, Iterator
 from functools import partial
+from traceback import format_stack
 from typing import Any
+from urllib.error import URLError
+from urllib.request import urlopen
 
 import pytest
 
@@ -142,6 +145,103 @@ def test_any_kind_of_handler(serve: Serve, alarm: Alarm, handler: Any) -> None:
     alarm(handler, SOON)
     with pytest.raises(TimeoutError, match="mine"):
         client.key.get()
+    assert len(seen) == 1
+
+
+def lets_go(signal_number: int, frame: object) -> None:
+    del signal_number, frame
+    raise TimeoutError("mine")
+
+
+def logs_the_stack(_signal: int, frame: Any) -> None:
+    frame = format_stack(frame)
+    raise TimeoutError("mine")
+
+
+def walks_up(_signal: int, frame: Any) -> None:
+    while frame:
+        frame = frame.f_back
+    raise OSError("mine")
+
+
+class LetsGo:
+    """The same as an object, a method and a class."""
+
+    def __init__(self, *given: object) -> None:
+        if given:
+            del given
+            raise TimeoutError("mine")
+
+    def __call__(self, *given: object) -> None:
+        del given
+        raise TimeoutError("mine")
+
+    def method(self, *given: object) -> None:
+        del given
+        raise TimeoutError("mine")
+
+
+@pytest.mark.parametrize(
+    "handler",
+    [lets_go, logs_the_stack, walks_up, partial(lets_go), LetsGo(), LetsGo().method, LetsGo],
+    ids=["del", "log", "walk", "partial", "object", "method", "class"],
+)
+def test_a_handler_that_lets_go_of_the_frame(serve: Serve, alarm: Alarm, handler: Any) -> None:
+    seen: list[bytes] = []
+    client = Beepy(KEY, base_url=serve(silent(seen)), timeout=2)
+    began = time.monotonic()
+    alarm(handler, SOON)
+    with pytest.raises(OSError, match="mine"):
+        client.asks.wait_for_answer("ask_1", 5)
+    assert time.monotonic() - began < SOON + 0.5
+    assert len(seen) == 1
+
+
+def closed_port() -> str:
+    """An address where nobody listens, so that a call is refused at once."""
+    with socket.create_server(("127.0.0.1", 0)) as listener:
+        return f"http://127.0.0.1:{listener.getsockname()[1]}"
+
+
+def failing_urllib(url: str) -> None:
+    urlopen(url, timeout=1)  # noqa: S310  the test made the address
+
+
+def failing_beepy(url: str) -> None:
+    Beepy(KEY, base_url=url, max_tries=1).posts.create(title="The job was too slow")
+
+
+@pytest.mark.parametrize(("tell", "error"), [(failing_urllib, URLError), (failing_beepy, BeepyNetworkError)])
+@pytest.mark.parametrize(
+    "call", [lambda beepy: beepy.posts.create(title="T"), lambda beepy: beepy.asks.wait_for_answer("ask_1", 5)]
+)
+def test_a_handler_whose_own_call_fails(
+    serve: Serve, alarm: Alarm, tell: Callable[[str], None], error: type[Exception], call: Callable[[Beepy], object]
+) -> None:
+    """It wants to tell somebody that the job was too slow, and the network is the reason for both."""
+    seen: list[bytes] = []
+    client = Beepy(KEY, base_url=serve(silent(seen)), timeout=2)
+    refused = closed_port()
+    began = time.monotonic()
+    alarm(lambda *_: tell(refused), SOON)
+    with pytest.raises(error) as caught:
+        call(client)
+    assert time.monotonic() - began < SOON + 0.5
+    assert len(seen) == 1
+    if isinstance(caught.value, BeepyNetworkError):
+        assert caught.value.url == refused
+
+
+def test_a_handler_whose_own_call_fails_in_a_pause(serve: Serve, alarm: Alarm) -> None:
+    seen, handler = in_turn(http(503, {}))
+    client = Beepy(KEY, base_url=serve(handler))
+
+    def tell(*_: object) -> None:
+        raise BeepyNetworkError("https://example.com", "timeout")
+
+    alarm(tell, SOON * 2)
+    with pytest.raises(BeepyNetworkError, match=r"example\.com"):
+        client.asks.wait_for_answer("ask_1", 5)
     assert len(seen) == 1
 
 

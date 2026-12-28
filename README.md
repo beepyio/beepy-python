@@ -55,7 +55,7 @@ beepy = Beepy.from_env()  # BEEPY_API_KEY
 post = beepy.posts.create(title="Deploy finished", text="api v2.4.1 is live")
 ```
 
-It reaches your Beepy workspace, not your own app's users. A key for several channels and no default channel also needs `channel_id`.
+It reaches your Beepy workspace, not your own app's users. To reach your app's own users, with their consent, there is [Beepy Connect](https://docs.beepy.io/connect). A key for several channels and no default channel also needs `channel_id`.
 
 ## Ask and wait for the answer
 
@@ -74,7 +74,9 @@ if result.approved():
     ...  # deploy
 ```
 
-`approved()` is true only for **Approve**. Deny, no answer, an expired or canceled ask: all false. A stand-in's answer and a test key's answer count too: check `answered_as` and `source` in `result.ask.answer` when they must not.
+Asks need a paid plan (Pro or higher).
+
+`approved()` is true only for **Approve**. Deny, no answer, an expired or canceled ask: all false. A stand-in's answer and a test key's answer count too: check `answered_as` and `source` in `result.ask.answer` when they must not. An `idempotency_key` of your own belongs to one ask: a used one returns the old ask with its old answer.
 
 Wait for an answer in a job or a script, not inside a web request.
 
@@ -118,7 +120,7 @@ event = Webhook(os.environ["BEEPY_WEBHOOK_SECRET"]).verify(raw_body, headers)  #
 
 Calls are tried up to 3 times with the same idempotency key when another try can help. A quota and other `4xx` errors come back at once. When the API sends no response, as after a timeout, the error is a `BeepyNetworkError`.
 
-If you limit a job's time with `signal.alarm`, let the handler raise an error class of your own, based on `Exception`, and catch the errors of the calls it makes itself. Beepy then never takes your error for a network error.
+If you limit a job's time with `signal.alarm`, the error of your handler ends the call at once, and the call is not tried again.
 
 ```python
 from beepyio import BeepyApiError
