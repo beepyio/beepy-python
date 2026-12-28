@@ -18,8 +18,8 @@ defaults:
 
 concurrency:
   # In a called workflow `github.workflow` is the caller's name, so a release's checks never wait for the push run of the same
-  # commit. The word in front keeps this group apart from the caller's own. The event is in it because the weekly run can wait long
-  # for a Mac, and a push must not wait behind it.
+  # commit. The word in front keeps this group apart from the caller's own. The event is in it because the weekly run can wait for a
+  # Mac, and a push must not wait behind it.
   group: checks-${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
@@ -76,9 +76,10 @@ jobs:
   test:
     name: Test (${{ matrix.os }}, Python ${{ matrix.python }})
     runs-on: ${{ matrix.os }}
-    # The wait for a Mac can take long, and GitHub does not say whether it counts here. So that job may wait, and the steps, which
-    # begin only on a machine, have limits of their own.
-    timeout-minutes: ${{ matrix.os == 'macos-latest' && 360 || 15 }}
+    # The wait for a machine counts too, and after about 20 minutes without one GitHub gives up by itself, whatever stands here. So the
+    # limit of the Mac job only leaves room for that wait, and its steps have limits of their own. A job that got no Mac ends as
+    # "cancelled", without a single step: run it again.
+    timeout-minutes: ${{ matrix.os == 'macos-latest' && 45 || 15 }}
     strategy:
       fail-fast: false
       matrix:
