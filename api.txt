@@ -4,12 +4,15 @@ AnswerValue.text: str | None
 Ask
 Ask.answer: AskAnswer | None
 Ask.approved(question: str = 'confirm', option: str = 'approve') -> bool
+Ask.approved_for(runs: str, where: str | None = None, question: str = 'confirm', option: str = 'approve') -> bool
 Ask.callback_endpoint_id: str | None
 Ask.cancelled_at: str | None
 Ask.cancelled_by: str | None
+Ask.changed: AskChange | None
 Ask.channel_id: str | None
 Ask.connection_id: str | None
 Ask.created_at: str
+Ask.details: AskDetails | None
 Ask.dry_run: bool | None
 Ask.escalation: AskEscalation | None
 Ask.expires_at: str
@@ -34,6 +37,21 @@ AskAnswer.answered_at: str
 AskAnswer.answered_by: PersonName | None
 AskAnswer.answers: dict[str, AnswerValue]
 AskAnswer.source: str | None
+AskChange
+AskChange.ask_id: str
+AskChange.at: str
+AskChange.now: str | None
+AskDetails
+AskDetails.about: str | None
+AskDetails.changes: str | None
+AskDetails.checks: str | None
+AskDetails.hidden_parts: int
+AskDetails.permanent: bool
+AskDetails.replaces: str | None
+AskDetails.runs: str
+AskDetails.runs_kind: str | None
+AskDetails.tied: bool
+AskDetails.where: str | None
 AskEscalation
 AskEscalation.escalated_at: str | None
 AskEscalation.stand_in_notified_at: str | None
@@ -52,8 +70,8 @@ AskQuestion.options: list[AskOption] | None
 AskQuestion.text: str | None
 AsyncBeepy(api_key: str, *, base_url: str = 'https://api.beepy.io', max_tries: int = 3, on_retry: Callable[[BeepyError, float, int], None] | None = None, timeout: float = 15.0, user_agent: str | None = None) -> None
 AsyncBeepy.asks.cancel(ask_id: str) -> async Ask
-AsyncBeepy.asks.create(*, body: str | Mapping[str, Any] | Sequence[Any] | None = None, body_type: str | None = None, callback_endpoint_id: str | None = None, channel_id: str | None = None, event: str | None = None, expires_in: int | None = None, idempotency_key: str | None = None, kind: str | None = None, language: str | None = None, metadata: Mapping[str, Any] | None = None, priority: str | None = None, questions: Sequence[Mapping[str, Any]], ref: str | None = None, tags: Sequence[str] | None = None, test_outcome: Mapping[str, Any] | None = None, text: str | None = None, title: str, tone: str | None = None, url: str | None = None) -> async Ask
-AsyncBeepy.asks.create_and_wait(*, body: str | Mapping[str, Any] | Sequence[Any] | None = None, body_type: str | None = None, callback_endpoint_id: str | None = None, channel_id: str | None = None, event: str | None = None, expires_in: int | None = None, idempotency_key: str | None = None, kind: str | None = None, language: str | None = None, metadata: Mapping[str, Any] | None = None, priority: str | None = None, questions: Sequence[Mapping[str, Any]], ref: str | None = None, tags: Sequence[str] | None = None, test_outcome: Mapping[str, Any] | None = None, text: str | None = None, timeout: float = 600.0, title: str, tone: str | None = None, url: str | None = None) -> async WaitResult
+AsyncBeepy.asks.create(*, body: str | Mapping[str, Any] | Sequence[Any] | None = None, body_type: str | None = None, callback_endpoint_id: str | None = None, channel_id: str | None = None, details: Mapping[str, Any] | None = None, event: str | None = None, expires_in: int | None = None, idempotency_key: str | None = None, kind: str | None = None, language: str | None = None, metadata: Mapping[str, Any] | None = None, priority: str | None = None, questions: Sequence[Mapping[str, Any]], ref: str | None = None, tags: Sequence[str] | None = None, test_outcome: Mapping[str, Any] | None = None, text: str | None = None, title: str, tone: str | None = None, url: str | None = None) -> async Ask
+AsyncBeepy.asks.create_and_wait(*, body: str | Mapping[str, Any] | Sequence[Any] | None = None, body_type: str | None = None, callback_endpoint_id: str | None = None, channel_id: str | None = None, details: Mapping[str, Any] | None = None, event: str | None = None, expires_in: int | None = None, idempotency_key: str | None = None, kind: str | None = None, language: str | None = None, metadata: Mapping[str, Any] | None = None, priority: str | None = None, questions: Sequence[Mapping[str, Any]], ref: str | None = None, tags: Sequence[str] | None = None, test_outcome: Mapping[str, Any] | None = None, text: str | None = None, timeout: float = 600.0, title: str, tone: str | None = None, url: str | None = None) -> async WaitResult
 AsyncBeepy.asks.get(ask_id: str) -> async Ask
 AsyncBeepy.asks.list(*, channel_id: str | None = None, cursor: str | None = None, limit: int | None = None, ref: str | None = None, status: str | None = None) -> async Page[Ask]
 AsyncBeepy.asks.wait(ask_id: str) -> async Ask
@@ -76,8 +94,8 @@ AsyncBeepy.runs.start(*, channel_id: str | None = None, idempotency_key: str | N
 AsyncBeepy.runs.update(run: str, *, progress: int | None = None, step_count: int | None = None, step_index: int | None = None, step_label: str | None = None, text: str | None = None) -> async None
 Beepy(api_key: str, *, base_url: str = 'https://api.beepy.io', max_tries: int = 3, on_retry: Callable[[BeepyError, float, int], None] | None = None, timeout: float = 15.0, user_agent: str | None = None) -> None
 Beepy.asks.cancel(ask_id: str) -> Ask
-Beepy.asks.create(*, body: str | Mapping[str, Any] | Sequence[Any] | None = None, body_type: str | None = None, callback_endpoint_id: str | None = None, channel_id: str | None = None, event: str | None = None, expires_in: int | None = None, idempotency_key: str | None = None, kind: str | None = None, language: str | None = None, metadata: Mapping[str, Any] | None = None, priority: str | None = None, questions: Sequence[Mapping[str, Any]], ref: str | None = None, tags: Sequence[str] | None = None, test_outcome: Mapping[str, Any] | None = None, text: str | None = None, title: str, tone: str | None = None, url: str | None = None) -> Ask
-Beepy.asks.create_and_wait(*, body: str | Mapping[str, Any] | Sequence[Any] | None = None, body_type: str | None = None, callback_endpoint_id: str | None = None, channel_id: str | None = None, event: str | None = None, expires_in: int | None = None, idempotency_key: str | None = None, kind: str | None = None, language: str | None = None, metadata: Mapping[str, Any] | None = None, priority: str | None = None, questions: Sequence[Mapping[str, Any]], ref: str | None = None, tags: Sequence[str] | None = None, test_outcome: Mapping[str, Any] | None = None, text: str | None = None, timeout: float = 600.0, title: str, tone: str | None = None, url: str | None = None) -> WaitResult
+Beepy.asks.create(*, body: str | Mapping[str, Any] | Sequence[Any] | None = None, body_type: str | None = None, callback_endpoint_id: str | None = None, channel_id: str | None = None, details: Mapping[str, Any] | None = None, event: str | None = None, expires_in: int | None = None, idempotency_key: str | None = None, kind: str | None = None, language: str | None = None, metadata: Mapping[str, Any] | None = None, priority: str | None = None, questions: Sequence[Mapping[str, Any]], ref: str | None = None, tags: Sequence[str] | None = None, test_outcome: Mapping[str, Any] | None = None, text: str | None = None, title: str, tone: str | None = None, url: str | None = None) -> Ask
+Beepy.asks.create_and_wait(*, body: str | Mapping[str, Any] | Sequence[Any] | None = None, body_type: str | None = None, callback_endpoint_id: str | None = None, channel_id: str | None = None, details: Mapping[str, Any] | None = None, event: str | None = None, expires_in: int | None = None, idempotency_key: str | None = None, kind: str | None = None, language: str | None = None, metadata: Mapping[str, Any] | None = None, priority: str | None = None, questions: Sequence[Mapping[str, Any]], ref: str | None = None, tags: Sequence[str] | None = None, test_outcome: Mapping[str, Any] | None = None, text: str | None = None, timeout: float = 600.0, title: str, tone: str | None = None, url: str | None = None) -> WaitResult
 Beepy.asks.get(ask_id: str) -> Ask
 Beepy.asks.list(*, channel_id: str | None = None, cursor: str | None = None, limit: int | None = None, ref: str | None = None, status: str | None = None) -> Page[Ask]
 Beepy.asks.wait(ask_id: str) -> Ask
@@ -105,6 +123,11 @@ BeepyApiError.request_id: str | None
 BeepyApiError.retry_after_s: int | None
 BeepyApiError.status: int
 BeepyConfigError(BeepyError, ValueError)
+BeepyDetailsError(BeepyApiError)
+BeepyDetailsError.ask: Ask
+BeepyDetailsError.code: str
+BeepyDetailsError.request_id: str | None
+BeepyDetailsError.status: int
 BeepyError(Exception)
 BeepyNetworkError(BeepyError)
 BeepyNetworkError.reason: str
@@ -260,13 +283,17 @@ Problem.code: str
 Problem.detail: str | None
 Problem.errors: list[FieldError] | None
 Problem.extra: dict[str, Any]
+Problem.latest_version: str | None
 Problem.limit: int | None
 Problem.limit_key: str | None
+Problem.min_version: str | None
+Problem.platform: str | None
 Problem.request_id: str
 Problem.resets_at: str | None
 Problem.retry_after_s: int | None
 Problem.scope: str | None
 Problem.status: int
+Problem.store_url: str | None
 Problem.surface: str | None
 Problem.title: str
 Problem.type: str
@@ -305,6 +332,7 @@ UsageLine.resets_at: str | None
 UsageLine.used: int
 WaitResult
 WaitResult.approved(question: str = 'confirm', option: str = 'approve') -> bool
+WaitResult.approved_for(runs: str, where: str | None = None, question: str = 'confirm', option: str = 'approve') -> bool
 WaitResult.ask: Ask
 WaitResult.end: str
 WaitResult.replayed: bool

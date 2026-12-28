@@ -3,11 +3,20 @@
 """The Beepy SDK for Python: posts and asks to yourself and your team in the Beepy mobile app."""
 
 from beepyio._client import AsyncBeepy, Beepy
-from beepyio._errors import BeepyApiError, BeepyConfigError, BeepyError, BeepyNetworkError, BeepyWebhookError
+from beepyio._errors import (
+    BeepyApiError,
+    BeepyConfigError,
+    BeepyDetailsError,
+    BeepyError,
+    BeepyNetworkError,
+    BeepyWebhookError,
+)
 from beepyio._models import (
     AnswerValue,
     Ask,
     AskAnswer,
+    AskChange,
+    AskDetails,
     AskEscalation,
     AskOption,
     AskQuestion,
@@ -41,6 +50,8 @@ __all__ = [
     "AnswerValue",
     "Ask",
     "AskAnswer",
+    "AskChange",
+    "AskDetails",
     "AskEscalation",
     "AskOption",
     "AskQuestion",
@@ -48,6 +59,7 @@ __all__ = [
     "Beepy",
     "BeepyApiError",
     "BeepyConfigError",
+    "BeepyDetailsError",
     "BeepyError",
     "BeepyNetworkError",
     "BeepyWebhookError",

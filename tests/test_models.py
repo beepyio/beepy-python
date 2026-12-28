@@ -34,10 +34,11 @@ def test_an_empty_object_reads_as_empty_values() -> None:
     assert (post.replayed, post.extra) == (False, {})
 
 
+NOT_HERE = ("extra", "replayed", "details", "changed")  # ours, and two that tests/test_details.py looks at
 FIELDS = [(model, f.name) for model in (Ask, Channel, KeyInfo, PostWriteResult, Run) for f in dataclasses.fields(model)]
 
 
-@pytest.mark.parametrize(("model", "name"), [(m, n) for m, n in FIELDS if n not in ("extra", "replayed")])
+@pytest.mark.parametrize(("model", "name"), [(m, n) for m, n in FIELDS if n not in NOT_HERE])
 def test_a_field_of_another_type_is_an_error(model: type[Any], name: str) -> None:
     with pytest.raises(WrongTypeError):
         read(model, {name: 1.5})

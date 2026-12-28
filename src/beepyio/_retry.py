@@ -38,8 +38,12 @@ async def with_retries(
     max_tries: int,
     sleep: Callable[[float], Awaitable[None]],
     on_retry: Callable[[BeepyError, float, int], None] | None,
+    time_left: Callable[[], float],
 ) -> T:
-    """Calls `attempt` with the number of the try until it returns, or until another try cannot help."""
+    """Calls `attempt` with the number of the try until it returns, or until another try cannot help.
+
+    A wait that would not end in the seconds of `time_left` is not begun.
+    """
     number = 1
     while True:
         try:
@@ -48,7 +52,7 @@ async def with_retries(
             if from_signal_handler(error) is not None:
                 raise
             wait = wait_before(number + 1, error)
-            if number >= max_tries or wait > _LONGEST_WAIT_S or not can_help(error):
+            if number >= max_tries or wait > min(_LONGEST_WAIT_S, time_left()) or not can_help(error):
                 raise
             failure = error
         number += 1

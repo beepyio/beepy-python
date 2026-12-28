@@ -10,7 +10,8 @@ from collections.abc import Mapping, Sequence
 from typing import Any, TypeVar
 from urllib.parse import quote
 
-from beepyio._errors import BeepyConfigError
+from beepyio._details import are_shown, check_lines
+from beepyio._errors import BeepyApiError, BeepyConfigError, BeepyDetailsError, BeepyError
 from beepyio._http import (
     Answer,
     Http,
@@ -24,9 +25,12 @@ from beepyio._http import (
     whole_number,
 )
 from beepyio._models import Ask, Channel, KeyInfo, Page, Post, PostWriteResult, Run, WaitResult, read
+from beepyio._signals import from_signal_handler
 from beepyio._wait import LAST_READ_S, WAIT_CALL_S, until_answered
 
 W = TypeVar("W", bound=Ask | Post | Run)
+
+_TAKE_BACK_S = 10.0
 
 # What the API may take out of a title: control characters, marks of the writing direction, and spaces.
 _NOT_COMPARED = re.compile(r"[\x00-\x20\x7f-\xa0\u2000-\u200f\u2028-\u202f\u205f-\u206f\u3000\ufeff]+")
@@ -81,17 +85,37 @@ def _what_it_asks(ask: Ask) -> tuple[str, list[tuple[str, list[str]]]]:
 
 
 async def _new_ask(http: Http, fields: dict[str, object], idempotency_key: str | None) -> Ask:
-    """Sends an ask. An answer about another one must never pass for its approval."""
+    """Sends an ask. An answer about another one, or about something else, must never pass for its approval."""
     key = _key_of_write(idempotency_key)
     # Read back from JSON before the call: the caller may change the questions while it goes on.
-    compared = json.loads(json_bytes({"title": fields.get("title"), "questions": fields.get("questions")}))
-    sent = _what_it_asks(read(Ask, compared, strict=False))
+    compared = json.loads(json_bytes({name: fields.get(name) for name in ("title", "questions", "details")}))
+    sent, details = _what_it_asks(read(Ask, compared, strict=False)), compared["details"]
+    check_lines(details)
     answer = await http.call("POST", "/v1/asks", body=fields, idempotency_key=key)
     ask = _written(Ask, answer, replayed=is_replayed(answer, idempotency_key))
     came_back = _what_it_asks(ask)
     if came_back != sent or not all(came_back):
         raise unreadable(answer)
+    # Compared as it came: in an object, a broken character has become the sign for one.
+    if details is not None and (ask.details is None or not are_shown(details, json.loads(answer.body)["details"])):
+        request_id, cancelled = answer.headers.get("X-Request-Id"), await _taken_back(http, ask)
+        raise BeepyDetailsError(answer.status, "details_not_shown", request_id, cancelled)
     return ask
+
+
+async def _taken_back(http: Http, ask: Ask) -> Ask:
+    """Cancels an ask to which nobody may say yes, and gives it as it is then. That the cancel failed is no error."""
+    if ask.status != "pending":
+        return ask
+    try:
+        path = f"/v1/asks/{_segment('ask_id', ask.id)}"
+        return _same_ask(ask.id, await http.call("DELETE", path, within=_TAKE_BACK_S))
+    except BeepyError as error:
+        if from_signal_handler(error) is not None:
+            raise
+        problem = error.problem if isinstance(error, BeepyApiError) and error.status == 409 else None
+    ended = problem and problem.ask  # it was too late: somebody answered, or the ask expired
+    return ended if ended and ended.status and ended.id.lower() == ask.id.lower() else ask
 
 
 async def _wait_call(http: Http, ask_id: str, limit: float) -> Ask:
@@ -251,6 +275,7 @@ class Asks:
         title: str,
         questions: Sequence[Mapping[str, Any]],
         text: str | None = None,
+        details: Mapping[str, Any] | None = None,
         channel_id: str | None = None,
         priority: str | None = None,
         kind: str | None = None,
@@ -274,11 +299,17 @@ class Asks:
         `allow_text`. `expires_in` is for how many seconds it can be answered. `ref` and `metadata` are yours: they come
         back unchanged. `test_outcome` is the answer that a test key gets. When another ask comes back than the one that
         was sent, that is a `BeepyApiError`.
+
+        `details` show exactly what a yes starts: a mapping with `runs` and, if you like, `runs_kind`, `about`, `where`,
+        `changes`, `checks`, `permanent`, `tied`, `hidden_parts` and `replaces`. Then ask `approved_for` and not only
+        `approved`. They take the place of `text`. When the ask does not show exactly what was sent, it is cancelled,
+        and that is a `BeepyDetailsError`.
         """
         fields = _given(
             title=title,
             questions=questions,
             text=text,
+            details=details,
             channel_id=channel_id,
             priority=priority,
             kind=kind,
@@ -341,6 +372,7 @@ class Asks:
         title: str,
         questions: Sequence[Mapping[str, Any]],
         text: str | None = None,
+        details: Mapping[str, Any] | None = None,
         channel_id: str | None = None,
         priority: str | None = None,
         kind: str | None = None,
@@ -371,6 +403,7 @@ class Asks:
             title=title,
             questions=questions,
             text=text,
+            details=details,
             channel_id=channel_id,
             priority=priority,
             kind=kind,

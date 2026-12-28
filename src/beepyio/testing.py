@@ -22,9 +22,10 @@ cannot hide it.
 A line that no ask took is not reported. Look at `sent_asks` too, so that code which sends no ask fails the test.
 
 **What it does not play.** The checks of the API (limits, permissions, channels, the fields of a request), lists, a
-second call with the same `idempotency_key`, `collapse_key` or `run_key`, and the answer of a stand-in. For these use a
-test key with the real API, or a normal client with `base_url` at a server of your own. Only an ask without a title or
-without questions is an error here too, a `BeepyApiError` with another code than the real one.
+second call with the same `idempotency_key`, `collapse_key` or `run_key`, an ask that takes the place of another, and
+the answer of a stand-in. For these use a test key with the real API, or a normal client with `base_url` at a server of
+your own. Only an ask without a title or without questions is an error here too, a `BeepyApiError` with another code
+than the real one, and so are `details` with a value of another type, a `BeepyDetailsError`.
 """
 
 import asyncio
@@ -70,6 +71,7 @@ _OF_ASK = (
     "kind",
     "title",
     "text",
+    "details",
     "questions",
     "ref",
     "metadata",
