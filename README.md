@@ -76,7 +76,7 @@ if result.approved():
 
 Asks need a paid plan (Pro or higher).
 
-`approved()` is true only for **Approve**. Deny, no answer, an expired or canceled ask: all false. A stand-in's answer and a test key's answer count too: check `answered_as` and `source` in `result.ask.answer` when they must not.
+`approved()` is true only for **Approve**. Deny, no answer, an expired or canceled ask: all false. A stand-in's answer and a test key's answer count too: check `answered_as` and `source` in `result.ask.answer` when they must not. An `idempotency_key` of your own belongs to one ask: a used one returns the old ask with its old answer.
 
 Wait for an answer in a job or a script, not inside a web request.
 
