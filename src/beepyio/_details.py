@@ -62,6 +62,6 @@ def _line(details: Mapping[str, Any], name: str) -> tuple[bool, object]:
     value = details.get(name)
     if value is None:
         value = _NOT_SENT.get(name)
-    if name == "replaces" and isinstance(value, str):
-        value = value.lower()  # an ID
+    if name == "replaces" and isinstance(value, str) and value.isascii():
+        value = value.lower()  # an ID; other letters may become one of an ID, as the sign for Kelvin does
     return isinstance(value, bool), value

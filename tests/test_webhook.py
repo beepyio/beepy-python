@@ -210,6 +210,15 @@ def test_half_an_emoji_can_be_printed() -> None:
     f"{event}".encode()
 
 
+def test_half_an_emoji_anywhere_in_an_event_can_be_printed() -> None:
+    half = "\ud83d"
+    data = {half: [half], "ask": {"title": half}, "run": {"id": half}}
+    body = json.dumps({"type": half, "timestamp": half, "data": data}).encode()
+    event = at(NOW).verify(body, headers(body))
+    assert (event.type, event.timestamp, event.run and event.run.id) == ("\ufffd", "\ufffd", "\ufffd")
+    assert event.data == {"\ufffd": ["\ufffd"], "ask": {"title": "\ufffd"}, "run": {"id": "\ufffd"}}
+
+
 @pytest.mark.parametrize("status", ["superseded", "Answered", ""])
 def test_a_status_that_is_new_is_no_approval(status: str) -> None:
     ask = {"id": "a1", "status": status, "answer": {"answers": {"confirm": {"options": ["approve"]}}}}

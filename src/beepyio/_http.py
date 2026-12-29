@@ -27,7 +27,7 @@ from urllib.error import URLError
 from urllib.parse import urlencode
 
 from beepyio._errors import BeepyApiError, BeepyConfigError, BeepyError, BeepyNetworkError
-from beepyio._models import Page, Problem, WrongTypeError, read, read_page
+from beepyio._models import Page, Problem, WrongTypeError, printable, read, read_page
 from beepyio._retry import with_retries
 from beepyio._signals import from_signal_handler
 
@@ -450,7 +450,7 @@ def object_of(model: type[T], answer: Answer, **ours: bool) -> T:
     """The object of `model` in a `2xx` answer. `ours` are the fields that are not the API's."""
     data = _json_object(answer.body)
     if data is not None:
-        with suppress(WrongTypeError):
+        with suppress(WrongTypeError, RecursionError):
             return read(model, data, **ours)
     raise unreadable(answer)
 
@@ -459,7 +459,7 @@ def page_of(item: type[T], answer: Answer) -> Page[T]:
     """The page in a `2xx` answer. Its entries are of the type `item`."""
     data = _json_object(answer.body)
     if data is not None:
-        with suppress(WrongTypeError):
+        with suppress(WrongTypeError, RecursionError):
             return read_page(item, data)
     raise unreadable(answer)
 
@@ -469,7 +469,7 @@ def json_of(answer: Answer) -> Any:
     if not answer.body:
         return None
     try:
-        return parsed(answer.body)
+        return printable(json.loads(answer.body))
     except (ValueError, RecursionError):
         raise unreadable(answer) from None
 
@@ -518,25 +518,10 @@ def json_bytes(body: object) -> bytes:
         raise BeepyConfigError(f"the body cannot be written as JSON: {error}") from None
 
 
-def parsed(body: bytes) -> Any:
-    """The JSON in `body`, or a `ValueError` or a `RecursionError`."""
-    return _printable(json.loads(body))
-
-
-def _printable(value: Any) -> Any:
-    """The same value; half an emoji, which nobody could print or save, becomes the sign for a broken character."""
-    if isinstance(value, str):
-        return re.sub("[\ud800-\udfff]", "\ufffd", value)
-    if isinstance(value, list):
-        return [_printable(item) for item in value]
-    if isinstance(value, dict):
-        return {_printable(name): _printable(item) for name, item in value.items()}
-    return value
-
-
 def _json_object(body: bytes) -> dict[str, Any] | None:
+    """The object in `body` as it came, for `read` and `read_page`, which make it printable."""
     try:
-        data = parsed(body)
+        data = json.loads(body)
     except (ValueError, RecursionError):
         return None
     return data if isinstance(data, dict) else None
@@ -576,7 +561,9 @@ def whole_number(text: str | None) -> int | None:
 def _api_error(answer: Answer) -> BeepyApiError:
     data = _json_object(answer.body) or {}
     is_problem = isinstance(data.get("code"), str) and data["code"] != "" and isinstance(data.get("title"), str)
-    problem = read(Problem, data, strict=False) if is_problem else None
+    problem = None
+    with suppress(RecursionError):
+        problem = read(Problem, data, strict=False) if is_problem else None
     wait = whole_number(answer.headers.get("Retry-After"))
     if wait is None and problem is not None and problem.retry_after_s is not None and problem.retry_after_s >= 0:
         wait = problem.retry_after_s

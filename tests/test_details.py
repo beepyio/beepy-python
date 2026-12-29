@@ -4,6 +4,7 @@
 
 import asyncio
 import copy
+import json
 import pickle
 import signal
 import socket
@@ -32,6 +33,7 @@ from beepyio._http import Answer
 from beepyio._models import Problem, read
 from beepyio.testing import FakeBeepy, _json
 from tests.conftest import Serve, http, in_turn
+from tests.test_webhook import NOW, at, headers
 
 KEY = "bpy_test_example"
 RUNS = "./deploy.sh --env production"
@@ -190,6 +192,9 @@ def test_a_yes_is_no_number() -> None:
 
 
 def test_only_the_id_of_a_replaced_ask_may_change_its_case() -> None:
+    assert are_shown(DETAILS | {"replaces": "k1"}, SHOWN | {"replaces": "K1"}) is True
+    assert are_shown(DETAILS | {"replaces": "k1"}, SHOWN | {"replaces": "\u212a1"}) is False  # the sign for Kelvin
+    assert are_shown(DETAILS | {"replaces": "\u212a1"}, SHOWN | {"replaces": "\u212a1"}) is True
     assert are_shown(DETAILS | {"replaces": "0193F0A9"}, SHOWN | {"replaces": "0193f0a9"}) is True
     assert are_shown(DETAILS | {"replaces": "0193F0A9"}, SHOWN | {"replaces": "0193f0a8"}) is False
     assert are_shown(DETAILS | {"checks": "14 Passed"}, SHOWN | {"checks": "14 passed"}) is False
@@ -405,6 +410,92 @@ def test_a_replaced_ask_is_no_yes_however_the_api_says_so(changed: object) -> No
     assert in_problem is not None
     assert in_problem.approved_for(RUNS, WHERE) is False
     assert answered(changed=None).approved_for(RUNS, WHERE) is True
+
+
+def from_webhook(sent: dict[str, Any]) -> Any:
+    body = json.dumps({"type": "ask.answered", "data": {"ask": sent}}).encode()
+    return at(NOW).verify(body, headers(body)).ask
+
+
+# Every way to an ask: the call, what the API answers to it, and where the ask is in the result.
+WAYS: dict[str, tuple[Call, Callable[[Any], bytes], Callable[[Any], Any]]] = {
+    "get": (lambda b: b.asks.get("a1"), lambda sent: http(200, sent), lambda got: got),
+    "wait": (lambda b: b.asks.wait("a1"), lambda sent: http(200, sent), lambda got: got),
+    "wait_for_answer": (lambda b: b.asks.wait_for_answer("a1"), lambda sent: http(200, sent), lambda got: got),
+    "list": (lambda b: b.asks.list(), lambda sent: http(200, {"data": [sent]}), lambda got: got.data[0]),
+    "error": (
+        lambda b: b.asks.cancel("a1"),
+        lambda sent: http(409, {"code": "ask_already_answered", "title": "Answered.", "ask": sent}),
+        lambda got: got.problem.ask,
+    ),
+}
+
+
+def copies_of(thing: Any) -> list[Any]:
+    return [thing, copy.copy(thing), copy.deepcopy(thing), pickle.loads(pickle.dumps(thing))]  # noqa: S301
+
+
+SIGN = "\ufffd"  # the sign for a broken character
+BROKEN = ["\ud83d", "\ude80", "\ude80\ud83d"]  # halves of an emoji, which nobody can print
+
+
+def came_back(serve: Serve, does: Does, way: str, sent: dict[str, Any]) -> list[Any]:
+    """The ask as the client gives it, and its copies."""
+    call, answer, ask_in = WAYS[way]
+    try:
+        got = does(call, serve(in_turn(answer(sent))[1]))
+    except BeepyApiError as error:
+        got = error
+    return copies_of(ask_in(got))
+
+
+@pytest.mark.parametrize("way", WAYS)
+@pytest.mark.parametrize("broken", BROKEN, ids=ascii)
+def test_a_yes_to_a_broken_character_is_none_to_the_sign_for_one(
+    serve: Serve, does: Does, way: str, broken: str
+) -> None:
+    sign = SIGN * len(broken)
+    for thing in came_back(serve, does, way, ask("answered", SHOWN | {"runs": f"echo {broken}"})):
+        assert (thing.approved(), thing.approved_for(f"echo {sign}", WHERE)) == (True, False)
+        assert thing.approved_for(f"echo {broken}", WHERE) is False
+    for thing in came_back(serve, does, way, ask("answered", SHOWN | {"where": f"prod {broken}"})):
+        assert (thing.approved_for(RUNS, f"prod {sign}"), thing.approved_for(RUNS)) == (False, False)
+    for thing in came_back(serve, does, way, ask("answered", SHOWN | {"runs": f"echo {sign}", "where": sign})):
+        assert thing.approved_for(f"echo {sign}", sign) is True
+
+
+@pytest.mark.parametrize("way", WAYS)
+def test_an_answer_with_a_broken_character_is_not_the_option_with_the_sign_for_one(
+    serve: Serve, does: Does, way: str
+) -> None:
+    def with_answer(question: str, option: str) -> dict[str, Any]:
+        return ask("answered", answer={"answers": {question: {"options": [option], "text": "ok"}}})
+
+    for question, option in [("confirm", "yes \ud83d"), ("confirm \ud83d", "yes")]:
+        for thing in came_back(serve, does, way, with_answer(question, option)):
+            named = {"question": question.replace("\ud83d", SIGN), "option": option.replace("\ud83d", SIGN)}
+            assert (thing.approved(**named), thing.approved_for(RUNS, WHERE, **named)) == (False, False)
+    for thing in came_back(serve, does, way, with_answer(SIGN, SIGN)):
+        assert (thing.approved(SIGN, SIGN), thing.approved_for(RUNS, WHERE, SIGN, SIGN)) == (True, True)
+
+
+@pytest.mark.parametrize("line", ["runs", "where"])
+def test_a_webhook_with_a_broken_character_is_no_yes_to_the_sign_for_one(line: str) -> None:
+    named = {"runs": RUNS, "where": WHERE, line: SIGN}
+    for text, is_yes in [("\ud83d", False), (SIGN, True)]:
+        for thing in copies_of(from_webhook(ask("answered", SHOWN | {line: text}))):
+            assert (thing.approved(), thing.approved_for(**named)) == (True, is_yes)
+
+
+@pytest.mark.parametrize("way", WAYS)
+def test_a_broken_character_anywhere_else_takes_no_yes_away(serve: Serve, does: Does, way: str) -> None:
+    half = "\ud83d"
+    other = {"title": half, "text": half, "metadata": {half: [half]}, "tags": [half], "ref": half, "new": half}
+    for thing in came_back(serve, does, way, ask("answered", **other)):
+        assert thing.approved_for(RUNS, WHERE) is True
+        shown = getattr(thing, "ask", thing)
+        assert (shown.title, shown.text, shown.ref, shown.tags) == (SIGN, SIGN, SIGN, [SIGN])
+        assert (shown.metadata, shown.extra) == ({SIGN: [SIGN]}, {"new": SIGN})
 
 
 @pytest.mark.parametrize("end", ["open", "expired", "cancelled", "Answered", ""])

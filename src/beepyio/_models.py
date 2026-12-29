@@ -6,6 +6,7 @@ Field names are the API's. Times and IDs stay text, as they came. A list of valu
 value that is new since this release is kept.
 """
 
+import re
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, fields
 from functools import cache, update_wrapper
@@ -650,13 +651,33 @@ class WebhookEvent:
 # The reader. A field that is missing or null reads as the empty value of its type. One of another type is an error when
 # reading strictly, as for the result of a call. In what the API says about an error it reads as missing.
 
+# Half an emoji, which nobody could print or save, becomes the sign for a broken character. In what a yes is compared
+# with, that would say something the API did not: such details read as none, and such an answer as one without options.
+
 _OURS = ("extra", "replayed")  # names the API never uses
+_BROKEN = re.compile("[\ud800-\udfff]")
 
 _Reader = Callable[[object, bool], Any]
 
 
 class WrongTypeError(Exception):
     """A field came with another JSON type than the API promises."""
+
+
+def printable(value: Any) -> Any:
+    """The same JSON, with the sign for a broken character in the place of each half of an emoji."""
+    if isinstance(value, str):
+        return _BROKEN.sub("\ufffd", value)
+    if isinstance(value, list):
+        return [printable(item) for item in value]
+    if isinstance(value, dict):
+        return {printable(name): printable(item) for name, item in value.items()}
+    return value
+
+
+def _is_broken(value: object) -> bool:
+    """Whether a text holds half an emoji."""
+    return isinstance(value, str) and _BROKEN.search(value) is not None
 
 
 def _nothing(value: object, strict: bool) -> Any:
@@ -667,7 +688,7 @@ def _nothing(value: object, strict: bool) -> Any:
 
 
 def _plain(kind: type) -> _Reader:
-    return lambda value, strict: value if type(value) is kind else _nothing(value, strict)
+    return lambda value, strict: printable(value) if type(value) is kind else _nothing(value, strict)
 
 
 def _integer(value: object, strict: bool) -> Any:
@@ -699,7 +720,7 @@ def _dict_of(item: _Reader) -> _Reader:
     def read_dict(value: object, strict: bool) -> Any:
         if not isinstance(value, dict):
             return _nothing(value, strict)
-        entries = {name: item(entry, strict) for name, entry in value.items()}
+        entries = {printable(name): item(entry, strict) for name, entry in value.items()}
         return entries if _whole(value, list(entries.values()), strict) else None
 
     return read_dict
@@ -712,14 +733,30 @@ def _object_of(model: type[Any]) -> _Reader:
 
 
 def _read_details(value: object, _strict: bool) -> Any:
-    """The details of an ask in full, or none: with a line left out they would show something else.
+    """The details of an ask in full, or none: with a line left out or mended they would show something else.
 
     That is no error, so a new ask with such details can still be cancelled, and no yes counts for them.
     """
+    if not isinstance(value, dict) or any(_is_broken(value.get(f.name)) for f in fields(AskDetails)):
+        return None
     try:
-        return read(AskDetails, value) if isinstance(value, dict) else None
+        return read(AskDetails, value)
     except WrongTypeError:
         return None
+
+
+def _read_answers(value: object, strict: bool) -> Any:
+    """The answers by their questions. One whose question or option is broken names no option: which, nobody knows."""
+    if isinstance(value, dict):
+        value = {name: _without_broken_options(name, entry) for name, entry in value.items()}
+    return _dict_of(_object_of(AnswerValue))(value, strict)
+
+
+def _without_broken_options(question: str, answer: object) -> object:
+    options = answer.get("options") if isinstance(answer, dict) else None
+    if not isinstance(answer, dict) or not isinstance(options, list):
+        return answer
+    return answer | {"options": None} if any(map(_is_broken, [question, *options])) else answer
 
 
 def _read_change(value: object, _strict: bool) -> Any:
@@ -736,6 +773,8 @@ def _reader_of(hint: Any) -> _Reader:
     if origin is list:
         return _list_of(_reader_of(args[0]))
     if origin is dict:
+        if args[1] is AnswerValue:
+            return _read_answers
         return _plain(dict) if args[1] is Any else _dict_of(_reader_of(args[1]))
     if hint is int:
         return _integer
@@ -758,14 +797,14 @@ def _readers_of(model: type[Any]) -> dict[str, tuple[Any, _Reader]]:
 
 
 def read(model: type[T], data: Mapping[str, object], *, strict: bool = True, **ours: object) -> T:
-    """An object of `model` from what the API sent. `ours` are the fields that are not the API's."""
+    """An object of `model` from what the API sent, as it came. `ours` are the fields that are not the API's."""
     readers = _readers_of(model)  # type: ignore[arg-type]  # mypy does not see that a class is hashable
     values: dict[str, Any] = {}
     for name, (hint, reader) in readers.items():
         value = reader(data.get(name), strict)
         values[name] = _empty_of(hint) if value is None else value
     if any(f.name == "extra" for f in fields(model)):  # type: ignore[arg-type]
-        values["extra"] = {name: value for name, value in data.items() if name not in readers}
+        values["extra"] = printable({name: value for name, value in data.items() if name not in readers})
     return model(**values, **ours)
 
 
@@ -774,5 +813,5 @@ def read_page(item: type[T], data: Mapping[str, object]) -> Page[T]:
     return Page(
         data=_list_of(_object_of(item))(data.get("data"), True) or [],
         next_cursor=_plain(str)(data.get("next_cursor"), True),
-        extra={name: value for name, value in data.items() if name not in ("data", "next_cursor")},
+        extra=printable({name: value for name, value in data.items() if name not in ("data", "next_cursor")}),
     )

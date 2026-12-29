@@ -5,8 +5,10 @@
 import copy
 import dataclasses
 import inspect
+import json
 import pickle
-from typing import Any
+from types import NoneType, UnionType
+from typing import Any, get_args, get_origin
 
 import pytest
 
@@ -43,6 +45,32 @@ def test_a_field_of_another_type_is_an_error(model: type[Any], name: str) -> Non
     with pytest.raises(WrongTypeError):
         read(model, {name: 1.5})
     read(model, {name: None})
+
+
+def _with_text(hint: Any, text: str) -> Any:
+    """JSON for a type hint, with `text` as every text and every free name in it."""
+    kind, args = get_origin(hint), get_args(hint)
+    if kind is UnionType:
+        return _with_text(next(a for a in args if a is not NoneType), text)
+    if kind is list:
+        return [_with_text(args[0], text)]
+    if kind is dict:
+        return {text: _with_text(args[1], text)}
+    if hint in (str, Any):
+        return text
+    if hint in (int, bool):
+        return hint()
+    return {f.name: _with_text(f.type, text) for f in dataclasses.fields(hint) if f.name not in ("extra", "replayed")}
+
+
+@pytest.mark.parametrize("model", [Ask, Channel, KeyInfo, PostWriteResult, Run, Problem])
+def test_half_an_emoji_in_any_field_can_be_encoded(model: type[Any]) -> None:
+    sent = _with_text(model, "a\ud83d") | {"new\ud83d": [{"a\ud83d": "a\ud83d"}]}
+    fields = dataclasses.asdict(read(model, sent))
+    text = json.dumps(fields, ensure_ascii=False)
+    text.encode()
+    assert "a\ufffd" in text
+    assert fields["extra"] == {"new\ufffd": [{"a\ufffd": "a\ufffd"}]}
 
 
 @pytest.mark.parametrize(
