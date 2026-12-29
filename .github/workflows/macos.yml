@@ -1,0 +1,124 @@
+name: macOS
+
+# Starts the workflow "Test on macOS" (macos-test.yml) and waits for it on Linux. This run fails when a step failed on the Mac.
+# When GitHub has no Mac for us, nothing is wrong: this run stays green and says "Not tested on macOS".
+#
+# The Release workflow does not test on macOS and does not wait for a Mac. Before a release is approved, start this workflow by
+# hand on main: its job "Result on macOS" must say "The tests passed on macOS." for the commit that is released.
+on:
+  pull_request:
+  schedule:
+    - cron: "10 6 * * 1" # each SDK has an hour of its own, so that they do not ask for a Mac at the same time
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash # with pipefail: a command that fails inside a pipe fails the step
+
+concurrency:
+  group: macos-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  look:
+    name: Is a Mac needed
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      needed: ${{ steps.look.outputs.needed }}
+    steps:
+      - if: ${{ github.event_name == 'pull_request' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2 # the merge of the pull request and the commit of main before it
+          persist-credentials: false
+      - id: look
+        name: Look at what the pull request changes
+        env:
+          PRIVATE: ${{ github.event.repository.private }}
+        run: |
+          needed=true
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            # Without renames: a source file that becomes a .md file counts as a change of code.
+            files="$(git diff --name-only --no-renames HEAD^1 HEAD)"
+            code="$(grep -vE '\.md$|^LICENSE$|^\.github/assets/' <<< "$files" || true)"
+            if [ -z "$code" ]; then
+              needed=false
+              echo "Only words and pictures changed: no test on macOS."
+            elif [ "$PRIVATE" = true ]; then
+              needed=false
+              echo "macOS minutes are billed while the repository is private: no test on macOS."
+            fi
+          fi
+          echo "needed=$needed" >> "$GITHUB_OUTPUT"
+
+  mac:
+    name: Result on macOS
+    needs: look
+    if: ${{ needs.look.outputs.needed == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 55
+    permissions:
+      actions: write # start the test, and delete its run when no Mac came; this job checks out no code
+    steps:
+      - name: Start the test on macOS and wait for it
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FROM_FORK: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository }}
+        run: |
+          fail() { echo "::error title=macOS::$1"; exit 1; }
+          not_tested() { echo "::notice title=Not tested on macOS::$1"; exit 0; }
+          [ "$FROM_FORK" = false ] || not_tested "A pull request from a fork cannot start the test on macOS."
+
+          # On the branch of the pull request: the test takes the newest commit there. This version of the API answers with the
+          # number of the run it started.
+          api="repos/$GITHUB_REPOSITORY/actions"
+          id="$(gh api --method POST -H "X-GitHub-Api-Version: 2026-03-10" "$api/workflows/macos-test.yml/dispatches" \
+            -f "ref=${GITHUB_HEAD_REF:-$GITHUB_REF_NAME}" --jq .workflow_run_id)" ||
+            case "$id" in
+              *'"status":"404"'*) not_tested "macos-test.yml is not on main yet, and GitHub starts only what is there." ;;
+              *) fail "Could not start the test. Is the branch older than macos-test.yml? Then merge main into it." ;;
+            esac
+          [[ "$id" =~ ^[0-9]+$ ]] || fail "GitHub did not say which run it started."
+          url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$id"
+          echo "Started $url"
+
+          # GitHub gives up after about 15 minutes without a Mac. A test that still waits after 30 minutes is cancelled here.
+          status=unknown
+          for turn in {1..140}; do
+            sleep 20
+            status="$(gh api "$api/runs/$id" --jq .status)" || status=unknown
+            [ "$status" != completed ] || break
+            if [ "$turn" -ge 90 ] && [ "$status" = queued ]; then
+              gh api --method POST "$api/runs/$id/cancel" --silent || true
+            fi
+          done
+          [ "$status" = completed ] || fail "The test did not end in time: $url"
+
+          result=unknown
+          for _ in {1..6}; do
+            # The list of jobs can be some seconds behind.
+            result="$(gh api "$api/runs/$id/jobs" --jq '
+              .jobs
+              | if length == 0 or any(.[]; .status != "completed") then "unknown"
+                elif any(.[].steps[]; .conclusion == "failure") then "failed"
+                elif all(.[]; .steps == []) then "no-mac"
+                elif all(.[]; .conclusion == "success") then "passed"
+                else "stopped" end')" || result=unknown
+            [ "$result" = unknown ] || break
+            sleep 10
+          done
+          case "$result" in
+            passed) echo "The tests passed on macOS." ;;
+            no-mac)
+              # The run holds no step and no log, only a failure that is none.
+              gh api --method DELETE "$api/runs/$id" || echo "Could not delete the empty run $url"
+              not_tested "No Mac was free: not tested on macOS."
+              ;;
+            stopped) echo "::warning title=Not tested on macOS::The test was stopped, and no step had failed: $url" ;;
+            failed) fail "The test on macOS failed: $url" ;;
+            *) fail "Could not read how the test on macOS ended: $url" ;;
+          esac

@@ -5,7 +5,7 @@ on:
     branches: [main]
   pull_request:
   schedule:
-    - cron: "50 5 * * 1" # each SDK has an hour of its own, so that they do not ask for a Mac at the same time
+    - cron: "50 5 * * 1"
   workflow_dispatch: # also how a bot's pull request gets its run (start-ci)
   workflow_call: # the Release workflow runs the same checks on the commit it releases
 
@@ -18,8 +18,8 @@ defaults:
 
 concurrency:
   # In a called workflow `github.workflow` is the caller's name, so a release's checks never wait for the push run of the same
-  # commit. The word in front keeps this group apart from the caller's own. The event is in it because the weekly run can wait for a
-  # Mac, and a push must not wait behind it.
+  # commit. The word in front keeps this group apart from the caller's own. The event is in it so that a push does not wait behind
+  # the weekly run.
   group: checks-${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
@@ -76,21 +76,15 @@ jobs:
   test:
     name: Test (${{ matrix.os }}, Python ${{ matrix.python }})
     runs-on: ${{ matrix.os }}
-    # The wait for a machine counts too, and after about 20 minutes without one GitHub gives up by itself, whatever stands here. So the
-    # limit of the Mac job only leaves room for that wait, and its steps have limits of their own. A job that got no Mac ends as
-    # "cancelled", without a single step: run it again.
-    timeout-minutes: ${{ matrix.os == 'macos-latest' && 45 || 15 }}
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
-        # One macOS and one Windows job, not on a push to main. While the repository is private their minutes cost money: none then.
-        os: ${{ fromJSON((github.event.repository.private || github.event_name == 'push') && '["ubuntu-latest"]' || '["ubuntu-latest", "macos-latest", "windows-latest"]') }}
+        # One Windows job, not on a push to main. While the repository is private its minutes cost money: none then. The test on
+        # macOS has a workflow of its own: macos.yml.
+        os: ${{ fromJSON((github.event.repository.private || github.event_name == 'push') && '["ubuntu-latest"]' || '["ubuntu-latest", "windows-latest"]') }}
         python: ["3.11", "3.12", "3.13", "3.14", "3.15"]
         exclude:
-          - { os: macos-latest, python: "3.11" }
-          - { os: macos-latest, python: "3.12" }
-          - { os: macos-latest, python: "3.13" }
-          - { os: macos-latest, python: "3.14" }
           - { os: windows-latest, python: "3.11" }
           - { os: windows-latest, python: "3.12" }
           - { os: windows-latest, python: "3.13" }

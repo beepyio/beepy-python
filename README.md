@@ -36,7 +36,7 @@
 pip install beepyio
 ```
 
-You need Python 3.11 or newer and the **Beepy mobile app** on your phone. Certificate error on a Mac? Install `"beepyio[certifi]"` instead.
+You need Python 3.11 or newer and the **Beepy mobile app** on your phone ([App Store](https://apps.apple.com/app/beepy/id6846029689) · [Google Play](https://play.google.com/store/apps/details?id=io.beepy.app)). Certificate error on a Mac? Install `"beepyio[certifi]"` instead.
 
 ## API key
 
@@ -139,7 +139,7 @@ async def new_order(product: str):
 
 ## Report a run
 
-Report a job's progress, from start to end. Use `run.id`, as here: a key for several channels cannot use the `run_key` in its place.
+Report a job's progress, from start to end. Like asks, runs need a paid plan (Pro or higher). Use `run.id`, as here: a key for several channels cannot use the `run_key` in its place.
 
 ```python
 run = beepy.runs.start(run_key="backup:2026-12-22", title="Nightly backup", step_count=3)
