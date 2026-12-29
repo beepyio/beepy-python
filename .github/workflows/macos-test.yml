@@ -1,0 +1,48 @@
+name: Test on macOS
+
+# The test itself. The workflow "macOS" (macos.yml) starts it, reads how it ended and reports it: start that one, not this one.
+# GitHub has few macOS machines, and a run that gets none ends as failed although nothing is wrong. Nothing in a run can change
+# that, so the job that needs a Mac is alone in this run.
+#
+# It tests the newest commit of the branch it is started on, for a pull request without the merge with main that CI tests. It
+# takes no commit to test as an input and no cache: a run on main could otherwise run other code and leave it in main's cache.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash # with pipefail: a command that fails inside a pipe fails the step
+
+concurrency:
+  group: macos-test-${{ github.ref }}
+  cancel-in-progress: true # a newer commit of the same branch takes the place of the older one
+
+jobs:
+  test:
+    name: Test (macos-latest, Python 3.15)
+    runs-on: macos-latest
+    timeout-minutes: 15
+    env:
+      UV_VERSION: 0.14.0
+      UV_PYTHON: "3.15"
+      UV_PYTHON_DOWNLOADS: never # the Python of setup-python and no other
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        timeout-minutes: 5
+        with:
+          python-version: ${{ env.UV_PYTHON }}
+      - name: The tools of uv.lock
+        timeout-minutes: 5
+        run: |
+          python -m pip install --quiet "uv==$UV_VERSION"
+          uv sync --locked
+      - name: Tests
+        timeout-minutes: 10 # a test that hangs is a failed step, not a stopped job
+        run: uv run --no-sync pytest
