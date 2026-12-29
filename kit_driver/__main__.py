@@ -23,6 +23,7 @@ from beepyio import (
     Beepy,
     BeepyApiError,
     BeepyConfigError,
+    BeepyDetailsError,
     BeepyError,
     BeepyNetworkError,
     BeepyWebhookError,
@@ -106,6 +107,15 @@ def _written(value: object) -> Any:
 
 def _error(error: Exception) -> dict[str, Any]:
     match error:
+        case BeepyDetailsError():  # an API error too
+            return {
+                "type": "details",
+                "message": str(error),
+                "status": error.status,
+                "code": error.code,
+                "request_id": error.request_id,
+                "ask": _written(error.ask),
+            }
         case BeepyApiError():
             return {
                 "type": "api",
@@ -172,8 +182,9 @@ def _outcome(call: Callable[[], Any]) -> dict[str, Any]:
     try:
         result = call()
     except Exception as error:
-        problem = error.problem if isinstance(error, BeepyApiError) else None
-        return {"ok": False, "error": _error(error), "extra_keys": list(problem.extra if problem else {})}
+        api = error.problem if isinstance(error, BeepyApiError) else None
+        told = error.ask if isinstance(error, BeepyDetailsError) else api
+        return {"ok": False, "error": _error(error), "extra_keys": list(told.extra if told else {})}
     replayed = {"replayed": result.replayed} if hasattr(result, "replayed") else {}
     extra_keys = list(getattr(result.ask if isinstance(result, WaitResult) else result, "extra", {}))
     return {"ok": True, "result": _written(result), **replayed, "extra_keys": extra_keys}

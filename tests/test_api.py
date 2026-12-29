@@ -105,7 +105,8 @@ class Kit:
         yield f"{base}(Exception)"
         for error in self.interface["errors"]["types"]:
             name, also = re.fullmatch(r"(\w+)(?: \(also a (\w+)\))?", error["python"]).groups()  # type: ignore[union-attr]
-            yield f"{name}({base}{f', {also}' if also else ''})"
+            kind = "BeepyApiError" if error["type"] == "details" else base  # as its meaning says
+            yield f"{name}({kind}{f', {also}' if also else ''})"
             yield from self.fields(error | {"python": name})
 
     def client(self) -> Iterator[str]:
@@ -129,6 +130,8 @@ class Kit:
         by_place, by_name = [], []
         if op["op"] == "approved":
             by_place = [f"{a['name']}: {self.type(a['type'])} = {a['default']!r}" for a in op["arguments"]]
+        if op["op"] == "approved_for":
+            written = op["names"]["python"]["with_arguments"].removeprefix("approved_for(").removesuffix(")")
         for part in [p for p in written.split(", ") if p]:
             argument = part.split("=")[0]
             if part == "…":
@@ -141,6 +144,8 @@ class Kit:
                 by_place.append("ask: Ask | str")  # as the note of the op says
             elif argument == "timeout":
                 by_place += [] if by_name else [f"timeout: {OPTIONS['timeout']}"]
+            elif arguments[argument].get("default"):
+                by_place.append(f"{argument}: str = {arguments[argument]['default']!r}")
             else:
                 kind = arguments[argument]["type"]
                 hint = {"any": "Any", "map<any>": "Mapping[str, Any] | None"}.get(kind, self.given(kind))

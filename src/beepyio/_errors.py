@@ -2,7 +2,7 @@
 # Copyright (c) 2026 Joystery Ltd
 """What a call can fail with."""
 
-from beepyio._models import Problem
+from beepyio._models import Ask, Problem
 
 
 class BeepyError(Exception):
@@ -54,6 +54,25 @@ class BeepyApiError(BeepyError):
 
     def __str__(self) -> str:
         return self.code
+
+
+class BeepyDetailsError(BeepyApiError):
+    """The ask was made, but it does not show the `details` that were sent: they are missing, or not the same.
+
+    A yes to it would be a yes to something else, so the SDK has cancelled it.
+    """
+
+    def __init__(self, status: int, code: str, request_id: str | None, ask: Ask) -> None:
+        super().__init__(status, code, None, request_id)
+        BeepyError.__init__(self, status, code, request_id, ask)  # a copy is made from these
+        self.status = status
+        """The HTTP status of the answer that made the ask."""
+        self.code = code
+        """`details_not_shown`."""
+        self.request_id = request_id
+        """Names the request that made the ask when you contact support."""
+        self.ask = ask
+        """The ask after the cancel. When it is still `pending`, the cancel failed and it may be open in Beepy."""
 
 
 class BeepyWebhookError(BeepyError):

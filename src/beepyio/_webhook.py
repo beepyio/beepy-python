@@ -5,14 +5,15 @@
 import base64
 import hashlib
 import hmac
+import json
 import re
 import time
 from collections.abc import Callable, Mapping
 from typing import Any, TypeVar
 
 from beepyio._errors import BeepyConfigError, BeepyWebhookError
-from beepyio._http import parsed, seconds
-from beepyio._models import Ask, Run, WebhookEvent, WrongTypeError, read
+from beepyio._http import seconds
+from beepyio._models import Ask, Run, WebhookEvent, WrongTypeError, printable, read
 
 T = TypeVar("T")
 
@@ -111,21 +112,23 @@ def _checked_headers(headers: object) -> dict[str, str]:
 def _event(event_id: str, body: bytes) -> WebhookEvent:
     """The event in a body whose signature is good."""
     try:
-        fields = parsed(body)
+        came = json.loads(body)
+        fields = printable(came)
     except (ValueError, RecursionError):
-        fields = None
+        came = fields = None
     if not isinstance(fields, dict) or not isinstance(fields.get("type"), str):
         raise BeepyWebhookError("bad_payload")
     timestamp, data = fields.get("timestamp"), fields.get("data")
     if not isinstance(data, dict):
         data = {}
+    parts = came["data"] if data else {}  # `read` needs them as they came
     return WebhookEvent(
         id=event_id,
         type=fields["type"],
         timestamp=timestamp if isinstance(timestamp, str) else "",
         data=data,
-        ask=_part(Ask, data.get("ask")),
-        run=_part(Run, data.get("run")),
+        ask=_part(Ask, parts.get("ask")),
+        run=_part(Run, parts.get("run")),
     )
 
 
@@ -135,5 +138,5 @@ def _part(model: type[T], value: Any) -> T | None:
         return None
     try:
         return read(model, value)
-    except WrongTypeError:
+    except (WrongTypeError, RecursionError):
         return None

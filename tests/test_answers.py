@@ -7,6 +7,7 @@ import json
 import socket
 import time
 from collections.abc import Callable
+from contextlib import suppress
 from enum import StrEnum
 from typing import Any
 
@@ -443,6 +444,34 @@ def test_half_an_emoji_can_be_printed(serve: Serve) -> None:
     error, _ = failure_of(serve, lambda b: b.key.get(), http(422, {"code": "bad", "title": HALF}))
     assert error.problem is not None
     assert error.problem.title == "\ufffd"
+
+
+def test_half_an_emoji_in_a_page_can_be_printed(serve: Serve) -> None:
+    body = {"data": [{"id": "p1", "title": HALF}], "next_cursor": HALF, f"new {HALF}": {HALF: HALF}}
+    page = client_at(serve(in_turn(http(200, body))[1])).posts.list()
+    assert (page.data[0].title, page.next_cursor, page.extra) == (
+        "\ufffd",
+        "\ufffd",
+        {"new \ufffd": {"\ufffd": "\ufffd"}},
+    )
+
+
+@pytest.mark.parametrize("name", ["title", "new"])
+@pytest.mark.parametrize("depth", [900, 5_000, 100_000])
+def test_an_answer_that_is_too_deep_is_an_error_of_ours(serve: Serve, name: str, depth: int) -> None:
+    deep = b"[" * depth + b"]" * depth
+    post = b'{"id":"p1","%b":%b}' % (name.encode(), deep)
+    problem = b'{"code":"bad","title":"Bad.","%b":%b}' % (name.encode() + b"_", deep)
+    calls: list[tuple[bytes, Callable[[Beepy], object]]] = [
+        (post, lambda b: b.posts.get("p1")),
+        (b'{"data":[%b]}' % post, lambda b: b.posts.list()),
+        (post, lambda b: b.request("GET", "/v1/posts/p1")),
+    ]
+    for body, call in calls:
+        with suppress(BeepyApiError):
+            call(client_at(serve(in_turn(http(200, body))[1])))
+    error, _ = failure_of(serve, lambda b: b.key.get(), http(422, problem))
+    assert error.code in ("bad", "http_422")
 
 
 def test_half_an_emoji_in_bytes_can_be_printed(serve: Serve) -> None:

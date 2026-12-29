@@ -19,7 +19,7 @@ from typing import Any
 
 import pytest
 
-from beepyio import BeepyApiError, WaitResult, WebhookEvent
+from beepyio import BeepyApiError, BeepyDetailsError, WaitResult, WebhookEvent
 from beepyio._version import __version__
 
 FOLDER = Path(__file__).parent
@@ -27,7 +27,7 @@ KEY = "bpy_test_example"
 SECRET = "whsec_" + base64.b64encode(b"example-key-not-a-real-one").decode()
 UUID = {"match": "^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$"}
 PARTS = re.findall(
-    r"^## ([^\n]+)\n(?:(?!^## ).)*?^```python\n(.*?)^```$",
+    r"^##+ ([^\n]+)\n(?:(?!^##+ ).)*?^```python\n(.*?)^```$",
     (FOLDER.parent / "README.md").read_text("utf-8"),
     flags=re.MULTILINE | re.DOTALL,
 )
@@ -84,6 +84,7 @@ def test_every_block_is_tested() -> None:
         "API key",
         "First post",
         "Ask and wait for the answer",
+        "Show exactly what a yes starts",
         "Async code",
         "Report a run",
         "Check a webhook signature",
@@ -121,6 +122,53 @@ def test_ask_and_wait_for_the_answer(monkeypatch: pytest.MonkeyPatch, answer: st
     result = run(monkeypatch, "Ask and wait for the answer", timeline)["result"]
     assert isinstance(result, WaitResult)
     assert (result.end, result.approved()) == ("answered", approved)
+
+
+@needs_kit
+@pytest.mark.parametrize(
+    ("answer", "shows", "starts"), [("approve", True, True), ("deny", True, False), ("", False, False)]
+)
+def test_show_exactly_what_a_yes_starts(
+    monkeypatch: pytest.MonkeyPatch, answer: str, shows: bool, starts: bool
+) -> None:
+    fixture = Path(os.environ["BEEPY_KIT_DIR"], "fixtures", "ask.answered-with-details.json")
+    ask = json.loads(fixture.read_text("utf-8")) | {"title": "Deploy to production?"}
+    given = ask["answer"] | {"answers": {"confirm": {"options": [answer]}}}
+    pending = ask | {"status": "pending", "answer": None} | ({} if shows else {"details": None})
+    sent = {
+        "runs": "./deploy.sh --env production",
+        "runs_kind": "command",
+        "where": "api-prod · /srv/api",
+        "changes": "2 tables",
+        "permanent": False,
+        "tied": True,
+        "hidden_parts": 0,
+    }
+    options = [{"key": "approve", "label": "Approve", "recommended": True}, {"key": "deny", "label": "Deny"}]
+    body = {
+        "title": "Deploy to production?",
+        "kind": "deploy",
+        "expires_in": 600,
+        "questions": [{"key": "confirm", "options": options}],
+        "details": sent,
+    }
+    then = {"method": "GET", "path": f"/v1/asks/{ask['id']}/wait"}
+    end = ask | {"answer": given}
+    if not shows:  # as from an API that does not know the details yet
+        then, end = {"method": "DELETE", "path": f"/v1/asks/{ask['id']}"}, pending | {"status": "cancelled"}
+    timeline = [
+        write("/v1/asks", body, {"status": 201, "json": pending}),
+        {"request": then, "respond": {"status": 200, "json": end}},
+    ]
+    marked = BLOCKS["Show exactly what a yes starts"].replace("    ...  # start", "    started = True  # start")
+    monkeypatch.setitem(BLOCKS, "Show exactly what a yes starts", marked)
+    if shows:
+        names = run(monkeypatch, "Show exactly what a yes starts", timeline)
+        assert (names["result"].end, names.get("started", False)) == ("answered", starts)
+    else:
+        with pytest.raises(BeepyDetailsError) as caught:
+            run(monkeypatch, "Show exactly what a yes starts", timeline)
+        assert caught.value.ask.status == "cancelled"
 
 
 @needs_kit

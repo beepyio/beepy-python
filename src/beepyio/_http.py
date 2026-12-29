@@ -10,6 +10,7 @@ import errno
 import importlib
 import io
 import json
+import math
 import re
 import socket
 import ssl
@@ -26,7 +27,7 @@ from urllib.error import URLError
 from urllib.parse import urlencode
 
 from beepyio._errors import BeepyApiError, BeepyConfigError, BeepyError, BeepyNetworkError
-from beepyio._models import Page, Problem, WrongTypeError, read, read_page
+from beepyio._models import Page, Problem, WrongTypeError, printable, read, read_page
 from beepyio._retry import with_retries
 from beepyio._signals import from_signal_handler
 
@@ -38,6 +39,7 @@ _LONGEST_SLEEP = 0.1
 _LONGEST_SOCKET_TIMEOUT = 2_000_000.0  # the platform refuses more than 2**31 milliseconds
 _LARGEST_BODY = 32 * 1024 * 1024  # no answer of the API comes near it, and a broken server could fill the memory
 _LARGEST_WHOLE_NUMBER = 2**63 - 1
+_OWN_TRIES = 3  # of a call that the SDK makes by itself
 
 
 class Deadline:
@@ -391,12 +393,14 @@ class Http:
         key_gone_is_done: bool = False,
         only_once: bool = False,
         timeout: float | None = None,
+        within: float | None = None,
     ) -> Answer:
         """The `2xx` answer of a call, tried again where that can help, unless `only_once`.
 
         `returns_nothing` is the one `2xx` status of a call without a result: a web page with a `200` is not its answer.
         With `key_gone_is_done`, a refused key on a later try means that an earlier one did the work. `timeout` is used
-        instead of the client's.
+        instead of the client's. `within` is for a call that the SDK makes by itself: the seconds for all its tries
+        together. There are three of them, whatever the client's options say, and `on_retry` does not hear of them.
         """
         pairs = _pairs(query or {})
         url = self._base_url + path + (f"?{urlencode(pairs)}" if pairs else "")
@@ -407,8 +411,13 @@ class Http:
         if idempotency_key is not None:
             headers["Idempotency-Key"] = idempotency_key
 
+        end = None if within is None else self.now() + within
+
+        def time_left() -> float:
+            return math.inf if end is None else end - self.now()
+
         async def attempt(number: int) -> Answer:
-            answer = await self.send(method, url, headers, content, timeout or self.timeout)
+            answer = await self.send(method, url, headers, content, min(timeout or self.timeout, time_left()))
             if 200 <= answer.status < 300 or not answer.is_readable:
                 return answer
             error = _api_error(answer)
@@ -416,8 +425,14 @@ class Http:
                 return answer
             raise error
 
-        max_tries = 1 if only_once else self._max_tries
-        answer = await with_retries(attempt, max_tries=max_tries, sleep=self.pause, on_retry=self._on_retry)
+        max_tries, on_retry = (self._max_tries, self._on_retry) if within is None else (_OWN_TRIES, None)
+        answer = await with_retries(
+            attempt,
+            max_tries=1 if only_once else max_tries,
+            sleep=self.pause,
+            on_retry=on_retry,
+            time_left=time_left,
+        )
         is_other_success = (
             returns_nothing is not None and 200 <= answer.status < 300 and answer.status != returns_nothing
         )
@@ -435,7 +450,7 @@ def object_of(model: type[T], answer: Answer, **ours: bool) -> T:
     """The object of `model` in a `2xx` answer. `ours` are the fields that are not the API's."""
     data = _json_object(answer.body)
     if data is not None:
-        with suppress(WrongTypeError):
+        with suppress(WrongTypeError, RecursionError):
             return read(model, data, **ours)
     raise unreadable(answer)
 
@@ -444,7 +459,7 @@ def page_of(item: type[T], answer: Answer) -> Page[T]:
     """The page in a `2xx` answer. Its entries are of the type `item`."""
     data = _json_object(answer.body)
     if data is not None:
-        with suppress(WrongTypeError):
+        with suppress(WrongTypeError, RecursionError):
             return read_page(item, data)
     raise unreadable(answer)
 
@@ -454,7 +469,7 @@ def json_of(answer: Answer) -> Any:
     if not answer.body:
         return None
     try:
-        return parsed(answer.body)
+        return printable(json.loads(answer.body))
     except (ValueError, RecursionError):
         raise unreadable(answer) from None
 
@@ -503,25 +518,10 @@ def json_bytes(body: object) -> bytes:
         raise BeepyConfigError(f"the body cannot be written as JSON: {error}") from None
 
 
-def parsed(body: bytes) -> Any:
-    """The JSON in `body`, or a `ValueError` or a `RecursionError`."""
-    return _printable(json.loads(body))
-
-
-def _printable(value: Any) -> Any:
-    """The same value; half an emoji, which nobody could print or save, becomes the sign for a broken character."""
-    if isinstance(value, str):
-        return re.sub("[\ud800-\udfff]", "\ufffd", value)
-    if isinstance(value, list):
-        return [_printable(item) for item in value]
-    if isinstance(value, dict):
-        return {_printable(name): _printable(item) for name, item in value.items()}
-    return value
-
-
 def _json_object(body: bytes) -> dict[str, Any] | None:
+    """The object in `body` as it came, for `read` and `read_page`, which make it printable."""
     try:
-        data = parsed(body)
+        data = json.loads(body)
     except (ValueError, RecursionError):
         return None
     return data if isinstance(data, dict) else None
@@ -561,7 +561,9 @@ def whole_number(text: str | None) -> int | None:
 def _api_error(answer: Answer) -> BeepyApiError:
     data = _json_object(answer.body) or {}
     is_problem = isinstance(data.get("code"), str) and data["code"] != "" and isinstance(data.get("title"), str)
-    problem = read(Problem, data, strict=False) if is_problem else None
+    problem = None
+    with suppress(RecursionError):
+        problem = read(Problem, data, strict=False) if is_problem else None
     wait = whole_number(answer.headers.get("Retry-After"))
     if wait is None and problem is not None and problem.retry_after_s is not None and problem.retry_after_s >= 0:
         wait = problem.retry_after_s

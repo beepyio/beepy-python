@@ -80,6 +80,45 @@ Asks need a paid plan (Pro or higher).
 
 Wait for an answer in a job or a script, not inside a web request.
 
+### Show exactly what a yes starts
+
+With `details` the ask shows what will run, letter for letter, and where. `approved_for()` is true only for a yes to exactly that:
+
+```python
+command = "./deploy.sh --env production"
+where = "api-prod · /srv/api"
+
+result = beepy.asks.create_and_wait(
+    title="Deploy to production?",
+    kind="deploy",
+    expires_in=600,
+    questions=[{"key": "confirm", "options": [
+        {"key": "approve", "label": "Approve", "recommended": True},
+        {"key": "deny", "label": "Deny"},
+    ]}],
+    details={
+        "runs": command,
+        "runs_kind": "command",
+        "where": where,
+        "changes": "2 tables",
+        "permanent": False,
+        "tied": True,
+        "hidden_parts": 0,
+    },
+    timeout=600,
+)
+if result.approved_for(command, where):
+    ...  # start exactly this command, once
+```
+
+- **Compare with what you are about to start**, right before you start it, not with what the ask holds. When the command has changed since, ask again, with the ID of the old ask in `replaces` of the `details`. The old ask then has `changed`, and `approved_for()` is false for it.
+- **Every doubt is a no:** an ask without `details`, one more space, a `where` that only one side names.
+- **`"tied": True` is your promise** that you start only what `runs` and `where` show, once. Beepy cannot check it, and the SDK does not know whether a yes was used before.
+- **Hide secrets yourself:** put `…` in the place of each and count them in `hidden_parts`, then compare with that same text. Never hide what a shell acts on. Beepy refuses the keys it recognizes, but no filter finds every secret.
+- `text` cannot be sent with `details`: Beepy writes it, for apps that do not show the details yet.
+
+When Beepy does not show exactly the `details` you sent, for example an API that does not know them yet, `create` and `create_and_wait` cancel the ask and raise a `BeepyDetailsError` (its `code` is `details_not_shown`). Its `ask` is the ask after the cancel; if that is still `pending`, the cancel failed and the ask may be open in Beepy.
+
 ## Async code
 
 In `async` code use `AsyncBeepy`: the same methods, with `await`. If you cancel a call, a post or an ask that is already on its way may still arrive.
